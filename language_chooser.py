@@ -30,6 +30,9 @@ class LanguageChooser(Gtk.Dialog):
         # Row -> code. The rows are only ever reached through this, which keeps
         # the mapping off the widgets and the rows' Python wrappers alive.
         self._codes: dict[Gtk.ListBoxRow, str] = {}
+        # The favourites as the dialog opened: they decide the order, and
+        # starring while it is open does not move rows (see _build_ui).
+        self._pinned = set(self.favorites)
         self._build_ui()
 
     def _build_ui(self):
@@ -48,8 +51,15 @@ class LanguageChooser(Gtk.Dialog):
         # a selection would only ever be a highlight left behind.
         self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
         self.listbox.set_filter_func(self._filter_row)
+        self.listbox.set_header_func(self._update_header)
         self.listbox.connect("row-activated", self._on_row_activated)
-        for code, name in translate_mod.LANGUAGES:
+        # Favourites first, then the rest, each in LANGUAGES order. The order is
+        # fixed when the dialog opens: a row jumping away from under the pointer
+        # the moment its star is clicked would be worse than a list that only
+        # catches up next time.
+        languages = translate_mod.LANGUAGES
+        for code, name in ([e for e in languages if e[0] in self._pinned]
+                           + [e for e in languages if e[0] not in self._pinned]):
             self.listbox.add(self._build_row(code, name))
 
         scroll = Gtk.ScrolledWindow()
@@ -113,6 +123,19 @@ class LanguageChooser(Gtk.Dialog):
             return True
         return False
 
+    def _update_header(self, row: Gtk.ListBoxRow, before: Gtk.ListBoxRow | None):
+        # A line where the favourites end. GTK passes the previous *visible*
+        # row, so it follows the search filter: no line when either group has
+        # been filtered away entirely.
+        boundary = (before is not None and self._codes[before] in self._pinned
+                    and self._codes[row] not in self._pinned)
+        if boundary and row.get_header() is None:
+            separator = Gtk.Separator()
+            add_classes(separator, "ds-separator")
+            row.set_header(separator)
+        elif not boundary and row.get_header() is not None:
+            row.set_header(None)
+
     def _filter_row(self, row: Gtk.ListBoxRow) -> bool:
         return translate_mod.language_matches(self._codes[row], self._query)
 
@@ -121,8 +144,8 @@ class LanguageChooser(Gtk.Dialog):
         self.listbox.invalidate_filter()
 
     def _on_search_activate(self, _entry):
-        # The model is in display order, so the first match is the first row the
-        # user is looking at.
+        # Rows were added in display order (favourites first), and _codes keeps
+        # insertion order, so the first match is the first row the user sees.
         for row, code in self._codes.items():
             if translate_mod.language_matches(code, self._query):
                 self._choose(code)
