@@ -14,10 +14,11 @@
 
 @import url("base.css");
 
-#panel-root {
-    border: 1px solid @ds_border;
+/* The ground shows around the cards as much as between them
+   (ROW_GAP in widgets.py). */
+#translate-view {
+    padding: 8px;
 }
-
 
 /* ---- panes -------------------------------------------------- */
 
@@ -36,11 +37,23 @@
 
 /* ---- toolbar ------------------------------------------------ */
 
+/* Bare on the ground, so no padding of its own: the 8px gap above it
+   and the view's 8px padding below are its whole margin, the same as
+   every card's. */
 #toolbar {
-    padding: 8px 12px;
+    padding: 0;
 }
 
+/* What floats over a text box's bottom corners: the actions (on hover)
+   on the right, the status on the left. Inset like the text itself. */
+#card-actions,
 #status-label {
+    margin: 8px;
+}
+
+/* As tall as the buttons next to it, so the two line up. */
+#status-label {
+    min-height: 30px;
     padding: 0 8px;
 }
 

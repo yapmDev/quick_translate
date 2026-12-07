@@ -64,9 +64,6 @@ class TranslatorApp:
         self.tray.set_secondary_activate_target(item_open)
 
     def _quit(self):
-        # Quitting with the panel still open is the one exit that doesn't go
-        # through a hide, so its geometry has to be committed here.
-        self.panel.save_geometry()
         Gtk.main_quit()
 
     def _setup_signals(self):

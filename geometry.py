@@ -2,79 +2,53 @@ import gi
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk
 
-import json
-from pathlib import Path
-
-# App-defined geometry: the MVP has no settings, so the panel comes up centered
-# and sized as a percentage of the primary monitor. This is only the *first*
-# geometry — once the user moves or resizes the window, the last one wins.
-WIDTH_PERCENT = 32
-HEIGHT_PERCENT = 45
-
-# Window geometry is the one thing the app remembers between runs: it is state
-# the user set with the mouse, not a preference, so it lives next to the code
-# that applies it instead of turning into a settings file.
-STATE_DIR = Path.home() / ".config" / "quick_translate"
-STATE_PATH = STATE_DIR / "geometry.json"
+# The panel has no window decoration, so the user can neither move nor resize
+# it. Its width is fixed and its height follows its content, up to a cap: both
+# a share of the monitor the pointer is on. It is placed where a panel at the
+# cap would be centered, and grows downward from there, so its top edge never
+# moves while the content changes. Nothing about where it was is remembered.
+WIDTH_PERCENT = 25
+HEIGHT_PERCENT = 50
 
 
-def load_last_geometry() -> tuple[int, int, int, int] | None:
-    """Position and size the panel was last dismissed at, if it is usable."""
-    try:
-        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    try:
-        x, y, w, h = (int(data[key]) for key in ("x", "y", "width", "height"))
-    except (KeyError, TypeError, ValueError):
-        return None
-    if w <= 0 or h <= 0:
-        return None
-    return x, y, w, h
-
-
-def save_last_geometry(x: int, y: int, w: int, h: int):
-    try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_PATH.write_text(
-            json.dumps({"x": x, "y": y, "width": w, "height": h}, indent=2),
-            encoding="utf-8",
-        )
-    except OSError:
-        # Not being able to remember where the panel was is never a reason to
-        # fail the action that is closing it.
-        pass
+def _current_monitor(display: Gdk.Display) -> Gdk.Monitor:
+    """The monitor under the pointer — the one the user is looking at when
+    they press the hotkey or click the tray — falling back to the primary."""
+    seat = display.get_default_seat()
+    pointer = seat.get_pointer() if seat else None
+    if pointer is not None:
+        _screen, px, py = pointer.get_position()
+        monitor = display.get_monitor_at_point(px, py)
+        if monitor is not None:
+            return monitor
+    return display.get_primary_monitor() or display.get_monitor(0)
 
 
 def get_target_geometry() -> tuple[int, int, int, int]:
+    """(x, y, width, max_height): the fixed width, the height cap, and the
+    top-left corner of a panel at that cap centered on the current monitor."""
     display = Gdk.Display.get_default()
-    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    monitor = _current_monitor(display)
     geo = monitor.get_geometry()
     work = monitor.get_workarea()
     area = work if work.height > 0 else geo
 
-    saved = load_last_geometry()
-    if saved:
-        # The remembered geometry may come from a different monitor layout, so
-        # it is pulled back inside the current work area before being reused.
-        x, y, w, h = saved
-        w = min(w, area.width)
-        h = min(h, area.height)
-        x = min(max(x, area.x), area.x + area.width - w)
-        y = min(max(y, area.y), area.y + area.height - h)
-        return x, y, w, h
+    # A share of the whole monitor, but never past the work area (panels,
+    # docks), and centered within it.
+    w = min(int(geo.width * WIDTH_PERCENT / 100), area.width)
+    h = min(int(geo.height * HEIGHT_PERCENT / 100), area.height)
 
-    w = int(geo.width * WIDTH_PERCENT / 100)
-    h = int(area.height * HEIGHT_PERCENT / 100)
-
-    x = geo.x + (geo.width - w) // 2
+    x = area.x + (area.width - w) // 2
     y = area.y + (area.height - h) // 2
 
     return x, y, w, h
 
 
-def apply_geometry(window, x: int, y: int, w: int, h: int):
-    window.resize(w, h)
+def apply_geometry(window, x: int, y: int, w: int):
+    # The window is not resizable, so GTK keeps it at its content's natural
+    # size: the width request pins the width. The height cap is not the
+    # window's — a geometry hint doesn't hold a non-resizable window back — but
+    # the view's own (TranslateView.set_max_height). Set again on every show,
+    # since the monitor can differ.
+    window.set_size_request(w, -1)
     window.move(x, y)

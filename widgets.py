@@ -27,6 +27,16 @@ LANG_WIDTH_CHARS = 21
 # The selectors only offer the languages the user keeps (see prefs.py). The
 # last row is the way out of that short list: it is not a language, it opens the
 # full one — hence an id no language code can collide with.
+# Every action has a Ctrl+<key> shortcut, in the panel only (the window's key
+# handler — nothing is registered with the desktop). The keys are ones the text
+# boxes don't use, so taking them costs nothing: Ctrl+Backspace (delete a word)
+# stays theirs, which is why clearing is Ctrl+L. Ctrl+C is shared — see
+# handle_shortcut.
+SHORTCUT_MODS = Gdk.ModifierType.CONTROL_MASK
+
+# Gap between the panel's floating rows, from base.css's spacing set.
+ROW_GAP = 8
+
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
@@ -35,7 +45,10 @@ class TranslateView(Gtk.Box):
     """Source box, target box and the language toolbar — the whole app, really."""
 
     def __init__(self):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        # Three rows with a gap between them: the source and the translation
+        # are cards set on the window's ground, the toolbar sits bare on it.
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=ROW_GAP)
+        self.set_name("translate-view")
         # The pair the panel was last left on, and the short list of languages
         # the selectors offer — both from the last run.
         self._source, self._target, self._favorites = prefs.load()
@@ -54,13 +67,40 @@ class TranslateView(Gtk.Box):
         # The same rule for the audio of a translation: the text can change
         # while its MP3 is still downloading.
         self._speech_id = 0
+        # Whether status_label is showing an error: one keeps the translation
+        # card up even with no translation in it, since that is where it reads.
+        self._status_error = False
+        # The most height the view may ask for (set_max_height). Past it the
+        # text boxes scroll instead of making the panel taller.
+        self._max_height: int | None = None
 
         self._build_ui()
+
+    def set_max_height(self, height: int):
+        """Cap the height the view asks for: up to it the panel is exactly as
+        tall as its content, past it the text boxes scroll."""
+        self._max_height = height
+        self.queue_resize()
+
+    # A box that is handed less than its natural height shares the shortfall
+    # out starting from the child furthest above its minimum — so a short text
+    # box keeps its full height and the long one is the one that scrolls.
+    def do_get_preferred_height(self):
+        minimum, natural = Gtk.Box.do_get_preferred_height(self)
+        return minimum, self._capped(minimum, natural)
+
+    def do_get_preferred_height_for_width(self, width):
+        minimum, natural = Gtk.Box.do_get_preferred_height_for_width(self, width)
+        return minimum, self._capped(minimum, natural)
+
+    def _capped(self, minimum: int, natural: int) -> int:
+        if self._max_height is None:
+            return natural
+        return max(minimum, min(natural, self._max_height))
 
     def _build_ui(self):
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         toolbar.set_name("toolbar")
-        add_classes(toolbar, "ds-bar", "ds-divider-top")
 
         self.combo_source, self._source_store = self._build_lang_combo(
             "Language of the original text")
@@ -84,21 +124,25 @@ class TranslateView(Gtk.Box):
         add_classes(self.btn_swap, "ds-button", "ds-button-icon", "ds-button-accent")
         self.btn_swap.add(Gtk.Image.new_from_icon_name(
             "object-flip-horizontal-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
-        self.btn_swap.set_tooltip_text("Swap languages and texts")
+        self.btn_swap.set_tooltip_text("Swap languages and texts (Ctrl+S)")
         self.btn_swap.connect("clicked", self._on_swap)
 
         # Transient status/error messages only: the direction that was actually
         # used lives in the selectors themselves.
-        self.status_label = Gtk.Label(label="", xalign=1)
+        # It floats over the translation box's text, so it carries its own
+        # ground, and it is only on screen while it has something to say
+        # (_set_status) — an empty one would still be a patch over the text.
+        self.status_label = Gtk.Label(label="", xalign=0)
         self.status_label.set_name("status-label")
-        add_classes(self.status_label, "ds-caption", "ds-text-muted")
+        add_classes(self.status_label, "ds-caption", "ds-text-muted", "ds-overlay")
         self.status_label.set_ellipsize(3)
+        self.status_label.set_no_show_all(True)
 
         self.btn_clear = Gtk.Button()
         add_classes(self.btn_clear, "ds-button", "ds-button-icon")
         self.btn_clear.add(Gtk.Image.new_from_icon_name(
             "edit-clear-all-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
-        self.btn_clear.set_tooltip_text("Clear")
+        self.btn_clear.set_tooltip_text("Clear (Ctrl+L)")
         self.btn_clear.connect("clicked", self._on_clear)
 
         # Play/stop in one button: there is one translation on screen, so there
@@ -114,7 +158,7 @@ class TranslateView(Gtk.Box):
         add_classes(self.btn_copy, "ds-button", "ds-button-icon")
         self.btn_copy.add(Gtk.Image.new_from_icon_name(
             "edit-copy-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
-        self.btn_copy.set_tooltip_text("Copy translation")
+        self.btn_copy.set_tooltip_text("Copy translation (Ctrl+C)")
         self.btn_copy.connect("clicked", self._on_copy)
 
         # Every action here is conditional (see _update_actions), so none of
@@ -127,37 +171,54 @@ class TranslateView(Gtk.Box):
             button.set_no_show_all(True)
             button.get_child().show()
 
-        # The languages sit dead center — set_center_widget is the only way to
-        # center against the toolbar itself rather than against whatever space
-        # the buttons happen to leave. Each action goes to the end it acts on:
-        # clear with the source box, copy with the translation.
+        # Ctrl+<key> → the button it presses (handle_shortcut). Each one is
+        # written into its button's tooltip too, which is where it is found.
+        self._shortcuts = {
+            Gdk.KEY_l: self.btn_clear,
+            Gdk.KEY_s: self.btn_swap,
+            Gdk.KEY_p: self.btn_speak,
+            Gdk.KEY_c: self.btn_copy,
+        }
+
+        # The toolbar holds the languages and nothing else, dead center.
         languages = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         languages.pack_start(self.combo_source, False, False, 0)
         languages.pack_start(self.btn_swap, False, False, 0)
         languages.pack_start(self.combo_target, False, False, 0)
-
-        toolbar.pack_start(self.btn_clear, False, False, 0)
         toolbar.set_center_widget(languages)
-        # pack_end stacks right to left: copy takes the very end, listening
-        # sits next to it (both act on the translation) and the status label
-        # fills what is left between the selectors and them.
-        toolbar.pack_end(self.btn_copy, False, False, 0)
-        toolbar.pack_end(self.btn_speak, False, False, 0)
-        toolbar.pack_end(self.status_label, True, True, 0)
+
+        # Every other action floats over the bottom-right corner of the box it
+        # acts on — clear over the source; listen and copy over the translation
+        # — and only while the pointer is on that box (_hover_card): they take
+        # no height of their own. pack_end stacks right to left, so copy takes
+        # the very corner. The status label floats bottom-left instead, and
+        # outside the hover: an error must be seen without going looking.
+        source_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        source_actions.pack_end(self.btn_clear, False, False, 0)
+
+        target_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        target_actions.pack_end(self.btn_copy, False, False, 0)
+        target_actions.pack_end(self.btn_speak, False, False, 0)
 
         source_scroll = Gtk.ScrolledWindow()
         add_classes(source_scroll, "ds-transparent")
         source_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # The box asks for as much height as its text needs, which is what lets
+        # the panel be only as tall as its content (up to the cap in geometry.py,
+        # past which the box scrolls instead).
+        source_scroll.set_propagate_natural_height(True)
         self.source_view = Gtk.TextView()
         self.source_view.set_name("source-text")
         add_classes(self.source_view, "ds-text-view")
         self.source_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.source_view.get_buffer().connect("changed", self._on_source_changed)
         source_scroll.add(self.source_view)
+        self.source_view.connect("size-allocate", self._on_text_view_allocated)
 
         target_scroll = Gtk.ScrolledWindow()
         add_classes(target_scroll, "ds-transparent")
         target_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        target_scroll.set_propagate_natural_height(True)
         self.target_view = Gtk.TextView()
         self.target_view.set_name("target-text")
         add_classes(self.target_view, "ds-text-view")
@@ -165,32 +226,113 @@ class TranslateView(Gtk.Box):
         self.target_view.set_editable(False)
         self.target_view.set_cursor_visible(False)
         target_scroll.add(self.target_view)
+        self.target_view.connect("size-allocate", self._on_text_view_allocated)
 
-        # Fixed 50/50 split with a plain rule in between. A box hands each child
-        # its natural width before sharing out the rest, and a text view's
-        # natural width follows its text — so without the size group the divider
-        # would drift as the user types. With it both scrolls request exactly the
-        # same, and the box can only split the remainder down the middle. The box
-        # itself can't be homogeneous: the separator is a child too and would
-        # claim a third of the width.
-        same_width = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
-        same_width.add_widget(source_scroll)
-        same_width.add_widget(target_scroll)
+        # Source on top, translation underneath, each on its own card and each
+        # as tall as its text: the panel grows with what it holds instead of
+        # splitting a fixed height. Should the two together outgrow the cap,
+        # the box shares the shortfall out and both scroll.
+        source_card = self._hover_card(source_scroll, source_actions)
+        self.target_card = self._hover_card(
+            target_scroll, target_actions, corner=self.status_label)
+        # Shown only when there is something to show (_update_actions), so the
+        # panel's show_all must not turn it on. Its own contents are shown now,
+        # before the flag goes up — show_all stops at a no-show-all widget.
+        self.target_card.show_all()
+        self.target_card.set_no_show_all(True)
 
-        panes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        add_classes(panes, "ds-view")
-        panes.pack_start(source_scroll, True, True, 0)
-        panes.pack_start(
-            add_classes(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), "ds-separator"),
-            False, False, 0)
-        panes.pack_start(target_scroll, True, True, 0)
-
-        self.pack_start(panes, True, True, 0)
+        self.pack_start(source_card, True, True, 0)
+        self.pack_start(self.target_card, True, True, 0)
         self.pack_start(toolbar, False, False, 0)
 
         # Reads both boxes, so it waits until they exist.
         self._sync_speak_button()
         self._update_actions()
+
+    def _on_text_view_allocated(self, view, allocation):
+        # GTK3 text view bug: a paste scrolls to the cursor while the box is
+        # still its old height, and when the box then grows to fit (the panel is
+        # as tall as its content) the view takes the new size but leaves its
+        # scroll adjustment at the old page size — the text stays scrolled down,
+        # first lines cut off and blank space under the last one, with nothing
+        # left to scroll. Allocating the view again puts the two back in step.
+        # It can't be queued from inside an allocation, hence the idle.
+        page = view.get_vadjustment().get_page_size()
+        if page and page != allocation.height:
+            GLib.idle_add(self._reallocate, view)
+
+    @staticmethod
+    def _reallocate(view):
+        view.queue_allocate()
+        return False
+
+    def handle_shortcut(self, event) -> bool:
+        """Press the button an action shortcut stands for. True if `event` was
+        one, whether or not it did anything.
+
+        A shortcut is the same action as its button and goes through the button
+        itself, so it is available exactly when the button would be shown
+        (_update_actions) — hidden under the hover or not. One whose button is
+        absent does nothing, but is still consumed: it must not fall through to
+        the text box as some other key.
+
+        Ctrl+C is the exception: with text selected in the focused box it is
+        that box's own copy, and only otherwise copies the translation.
+        """
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        if mods != SHORTCUT_MODS:
+            return False
+        keyval = Gdk.keyval_to_lower(event.keyval)
+        button = self._shortcuts.get(keyval)
+        if button is None:
+            return False
+        if keyval == Gdk.KEY_c:
+            focus = self.get_toplevel().get_focus()
+            if isinstance(focus, Gtk.TextView) and focus.get_buffer().get_has_selection():
+                return False
+        if button.get_visible():
+            button.clicked()
+        return True
+
+    def _hover_card(self, content, actions, corner=None) -> Gtk.Widget:
+        """A card holding `content`, with `actions` floating over its
+        bottom-right corner while the pointer is on it, and `corner` (if any)
+        floating over its bottom-left one for good."""
+        overlay = Gtk.Overlay()
+        overlay.add(content)
+
+        actions.set_name("card-actions")
+        actions.set_halign(Gtk.Align.END)
+        actions.set_valign(Gtk.Align.END)
+        # A revealer rather than plain visibility: _update_actions owns each
+        # button's visibility, the hover only decides whether the row as a
+        # whole is up — and a fade reads as the box offering, not as a jump.
+        revealer = Gtk.Revealer()
+        revealer.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        revealer.set_halign(Gtk.Align.END)
+        revealer.set_valign(Gtk.Align.END)
+        revealer.add(actions)
+        overlay.add_overlay(revealer)
+
+        if corner is not None:
+            corner.set_halign(Gtk.Align.START)
+            corner.set_valign(Gtk.Align.END)
+            overlay.add_overlay(corner)
+
+        card = add_classes(Gtk.EventBox(), "ds-view", "ds-float")
+        card.set_above_child(False)
+        card.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        card.add(overlay)
+        card.connect("enter-notify-event", lambda *_: revealer.set_reveal_child(True))
+        card.connect("leave-notify-event", self._on_card_leave, revealer)
+        return card
+
+    def _on_card_leave(self, _card, event, revealer):
+        # Moving onto the text view or a button inside the card is a "leave"
+        # too (into a child window): only a real exit puts the actions away.
+        if event.detail != Gdk.NotifyType.INFERIOR:
+            revealer.set_reveal_child(False)
+        return False
 
     def _build_lang_combo(self, tooltip: str):
         """An empty selector over (code, name) rows, filled by _fill_store: the
@@ -350,6 +492,8 @@ class TranslateView(Gtk.Box):
 
     def _set_status(self, text: str, error: bool = False):
         self.status_label.set_text(text)
+        self.status_label.set_visible(bool(text))
+        self._status_error = error and bool(text)
         # Muted and destructive are both colours of the same label: only one of
         # them may be on it at a time.
         style = self.status_label.get_style_context()
@@ -359,6 +503,7 @@ class TranslateView(Gtk.Box):
         else:
             style.remove_class("ds-text-destructive")
             style.add_class("ds-text-muted")
+        self._update_actions()
 
     # ---- languages ---------------------------------------------------
 
@@ -413,7 +558,7 @@ class TranslateView(Gtk.Box):
         A button that is there but does nothing — clear on an empty box, copy
         on an empty translation — is a thing to read and decide about every
         time the panel opens, and a greyed-out one is the same cost without
-        even the possibility of a click. The toolbar is small enough that the
+        even the possibility of a click. The rows are small enough that the
         buttons appearing as they become usable reads as the panel following
         along rather than as things moving around.
         """
@@ -422,6 +567,9 @@ class TranslateView(Gtk.Box):
         # "auto" is only one once something has been detected.
         self.btn_swap.set_visible(self._effective_source() is not None)
         translation = bool(self.get_translation().strip())
+        # The translation card itself only exists on screen once there is an
+        # answer — a translation, or an error saying why there isn't one.
+        self.target_card.set_visible(translation or self._status_error)
         self.btn_copy.set_visible(translation)
         # Nothing to read out, or a target language Google has no voice for.
         self.btn_speak.set_visible(translation and tts.has_voice(self._target))
@@ -482,7 +630,7 @@ class TranslateView(Gtk.Box):
         self._select_languages(source, code, picked=code)
         self.translate_now()
 
-    # ---- toolbar actions ---------------------------------------------
+    # ---- actions -----------------------------------------------------
 
     def _on_swap(self, _btn):
         """Turn the panel around: the translation becomes the text to translate.
@@ -576,4 +724,5 @@ class TranslateView(Gtk.Box):
         self._speak_icon.set_from_icon_name(
             "media-playback-stop-symbolic" if playing else "audio-volume-high-symbolic",
             Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_speak.set_tooltip_text("Stop" if playing else "Listen to the translation")
+        self.btn_speak.set_tooltip_text(
+            "Stop (Ctrl+P)" if playing else "Listen to the translation (Ctrl+P)")

@@ -15,10 +15,27 @@ class TranslatorPanel(Gtk.Window):
     def __init__(self):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.set_name("panel-root")
-        add_classes(self, "ds-window")
+        # Rounded corners. The window itself paints nothing (RGBA visual,
+        # app-paintable, transparent ground) and the view inside it is the
+        # rounded surface. Being app-paintable is what matters: otherwise the
+        # X server fills the window's whole rectangle with the theme's ground
+        # before GTK draws, and the corners outside the curve show. Without a
+        # compositor there is no transparency to be had, so the panel falls
+        # back to a square window with an edge.
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        rounded = visual is not None and screen.is_composited()
+        if rounded:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+            add_classes(self, "ds-window-clear")
+        else:
+            add_classes(self, "ds-window", "ds-frame")
         self.set_title("Quick Translate")
-        self.set_decorated(True)
-        self.set_resizable(True)
+        # No decoration and a fixed size: the panel can't be moved or resized
+        # by hand, it just comes up centered every time (geometry.py).
+        self.set_decorated(False)
+        self.set_resizable(False)
         self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
 
         self._pending_position = False
@@ -27,6 +44,8 @@ class TranslatorPanel(Gtk.Window):
 
         self._load_css()
         self.view = TranslateView()
+        if rounded:
+            add_classes(self.view, "ds-dialog")
         self.add(self.view)
         self._position_panel()
 
@@ -49,7 +68,7 @@ class TranslatorPanel(Gtk.Window):
 
     def _position_panel(self):
         x, y, w, h = geometry_mod.get_target_geometry()
-        geometry_mod.apply_geometry(self, x, y, w, h)
+        self._apply_geometry(x, y, w, h)
         self._pending_position = True
 
     def _on_map_event(self, _widget, _event):
@@ -62,8 +81,12 @@ class TranslatorPanel(Gtk.Window):
 
     def _reapply_geometry(self):
         x, y, w, h = geometry_mod.get_target_geometry()
-        geometry_mod.apply_geometry(self, x, y, w, h)
+        self._apply_geometry(x, y, w, h)
         return False
+
+    def _apply_geometry(self, x: int, y: int, w: int, max_h: int):
+        self.view.set_max_height(max_h)
+        geometry_mod.apply_geometry(self, x, y, w)
 
     def _on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -74,7 +97,9 @@ class TranslatorPanel(Gtk.Window):
             if mods == Gdk.ModifierType.CONTROL_MASK:
                 self.view.translate_now()
                 return True
-        return False
+        # Handled here, on the window, so it runs before the focused text box
+        # gets the key.
+        return self.view.handle_shortcut(event)
 
     def _on_delete_event(self, _widget, _event):
         self._hide()
@@ -84,21 +109,10 @@ class TranslatorPanel(Gtk.Window):
         self._focus_lost_at = time.monotonic()
         return False
 
-    def save_geometry(self):
-        """Remember where the panel is right now, so the next show reuses it."""
-        if not self.get_visible():
-            return
-        x, y = self.get_position()
-        w, h = self.get_size()
-        geometry_mod.save_last_geometry(x, y, w, h)
-
     def _hide(self):
-        # Dismissing the panel is the moment its geometry becomes "the last one
-        # the user chose" — every hide path goes through here. It is also the
-        # only place audio has to be silenced: a panel that is gone must not
-        # still be talking.
+        # Every hide path goes through here, so it is the only place audio has
+        # to be silenced: a panel that is gone must not still be talking.
         self.view.stop_audio()
-        self.save_geometry()
         self._hidden_at = time.monotonic()
         self.hide()
 

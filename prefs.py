@@ -1,7 +1,7 @@
 """What the panel remembers about languages: the pair last used and the short
 list the selectors offer before "mostrar todos". No GTK.
 
-Same deal as geometry.py — a missing or corrupt file means "no memory yet", and
+A missing or corrupt file means "no memory yet", and
 a write failure is swallowed: forgetting a language choice is never a reason to
 fail the translation that changed it.
 """

@@ -134,9 +134,40 @@
     background-color: @ds_window_bg;
 }
 
+/* A surface that stands on its own on the window's ground, apart from
+   its neighbours rather than sharing an edge with them: its own border
+   and rounded corners. Shape only — the colour comes from the surface
+   class it is combined with (.ds-view). */
+.ds-float {
+    border: 1px solid @ds_border;
+    border-radius: 10px;
+}
+
+/* Something floated over content rather than set beside it (a status
+   over a text box): it carries the view's ground so the content under
+   it doesn't show through, with a control's corners. */
+.ds-overlay {
+    background-color: @ds_view_bg;
+    border: 1px solid @ds_border;
+    border-radius: 8px;
+}
+
 /* The bar sits below content and needs an edge against it. */
 .ds-divider-top {
     border-top: 1px solid @ds_border;
+}
+
+/* A window that paints no ground of its own, leaving it to what is
+   inside (a rounded surface). Needs an RGBA visual and to be
+   app-paintable, or the corners come out filled. */
+.ds-window-clear {
+    background-color: transparent;
+}
+
+/* An edge for a surface that has no other way to stand out from what is
+   around it (a window with no decoration). */
+.ds-frame {
+    border: 1px solid @ds_border;
 }
 
 .ds-dialog {
