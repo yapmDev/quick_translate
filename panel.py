@@ -67,8 +67,8 @@ class TranslatorPanel(Gtk.Window):
         )
 
     def _position_panel(self):
-        x, y, w, h = geometry_mod.get_target_geometry()
-        self._apply_geometry(x, y, w, h)
+        self._geometry = geometry_mod.get_target_geometry()
+        self._apply_geometry(*self._geometry)
         self._pending_position = True
 
     def _on_map_event(self, _widget, _event):
@@ -80,8 +80,10 @@ class TranslatorPanel(Gtk.Window):
         return False
 
     def _reapply_geometry(self):
-        x, y, w, h = geometry_mod.get_target_geometry()
-        self._apply_geometry(x, y, w, h)
+        # The same geometry, not a fresh one: by now the focused window is the
+        # panel itself, so asking again would confirm wherever the window
+        # manager first put it rather than where it was meant to go.
+        self._apply_geometry(*self._geometry)
         return False
 
     def _apply_geometry(self, x: int, y: int, w: int, max_h: int):
