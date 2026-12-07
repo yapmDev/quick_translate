@@ -386,18 +386,23 @@ class TranslateView(Gtk.Box):
         self._source_store[0][1] = self._auto_label()
         self._update_actions()
 
-    def _select_languages(self, source: str, target: str):
+    def _select_languages(self, source: str, target: str,
+                          picked: str | None = None):
         """Move the panel to a language pair, and remember it.
 
-        Picking a language by hand is what puts it in the short list, so the
-        models are refilled before the selection is applied to them — a language
-        that is not in a selector yet cannot be selected in it.
+        `picked` is the language the user chose by hand, if any: that, and only
+        that, goes into the short list. Every other move — the auto pivot, the
+        other selector stepping out of the way, a swap onto a detected language
+        — is the panel's doing, and must not star anything; each selector keeps
+        showing its current language regardless (_visible_languages). The
+        models are refilled before the selection is applied to them — a
+        language that is not in a selector yet cannot be selected in it.
         """
         self._source = source
         self._target = target
-        for code in (source, target):
-            if code != translate_mod.AUTO and code not in self._favorites:
-                self._favorites.append(code)
+        if (picked and picked != translate_mod.AUTO
+                and picked not in self._favorites):
+            self._favorites.append(picked)
         self._reload_lang_models()
         self._update_actions()
         prefs.save(self._source, self._target, self._favorites)
@@ -457,7 +462,7 @@ class TranslateView(Gtk.Box):
             # The same language on both sides would be asking Google for the
             # text back: the other selector moves out of the way.
             target = self._alternate_to(code)
-        self._select_languages(code, target)
+        self._select_languages(code, target, picked=code)
         # Whatever was detected belongs to the previous answer.
         self._set_detected(None)
         self.translate_now()
@@ -474,7 +479,7 @@ class TranslateView(Gtk.Box):
             # what it is, so detection is the only sensible source from here.
             source = translate_mod.AUTO
             self._set_detected(None)
-        self._select_languages(source, code)
+        self._select_languages(source, code, picked=code)
         self.translate_now()
 
     # ---- toolbar actions ---------------------------------------------
