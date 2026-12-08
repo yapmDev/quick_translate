@@ -65,6 +65,9 @@ Description=quicktranslate
 After=graphical-session.target
 
 [Service]
+# main.py reports ready once it can take SIGUSR1; the trigger relies on it.
+Type=notify
+TimeoutStartSec=20
 ExecStart=/usr/bin/python3 %h/Projects/quick_translate/main.py
 Restart=on-failure
 RestartSec=3
@@ -81,10 +84,21 @@ systemctl --user enable --now quicktranslate.service
 ## Hotkey
 
 Bind `quick_translate_trigger.sh` to a GNOME custom shortcut (Settings →
-Keyboard → Custom Shortcuts). It finds the running process and sends it
-`SIGUSR1`, which brings up the panel on the clipboard. The lookup matches the
-process's full path, so the app has to be started by absolute path — which the
-service above does.
+Keyboard → Custom Shortcuts). It sends `SIGUSR1` to the service above through
+`systemctl --user kill`, which brings up the panel on the clipboard — starting
+the service first if it was stopped. The process shows up as `quick-translate`
+in top, ps and System Monitor.
+
+## App launcher
+
+To have Quick Translate in Activities, the app search and the dock:
+
+```bash
+cp dev.yapm.QuickTranslate.desktop ~/.local/share/applications/
+```
+
+It runs the same trigger as the hotkey (edit `Exec` if the project lives
+elsewhere than `~/Projects/quick_translate`).
 
 ## License
 

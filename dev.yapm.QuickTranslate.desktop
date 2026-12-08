@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Quick Translate
+Comment=Translate what you just copied
+# The trigger, not main.py: it summons the running service, starting it first
+# if it's down. It exits at once and opens no window of its own, hence no
+# startup notification (the cursor would spin until it timed out).
+Exec=/home/yapmdev/Projects/quick_translate/quick_translate_trigger.sh
+Icon=accessories-dictionary
+Terminal=false
+StartupNotify=false
+# main.py sets this program name, which GDK puts in the window's WM_CLASS.
+StartupWMClass=dev.yapm.QuickTranslate
+Categories=Utility;
+Keywords=translate;translator;translation;language;google;
