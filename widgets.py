@@ -118,6 +118,45 @@ def _wrap_label(text: str = "", *classes: str, markup: bool = False) -> Gtk.Labe
     return label
 
 
+class _FitScroll(Gtk.ScrolledWindow):
+    """A scrolled window that asks for as much height as its content needs
+    *at the width it is given*, up to whatever the panel has left.
+
+    GTK3's propagate_natural_height asks the child for its height regardless
+    of width — and for wrapping labels (see _wrap_label) that is their height
+    at their narrowest, one character a line: a dictionary page that needs
+    82px at the panel's width asked for 272, one that needs 154 for 1140, and
+    the difference was blank space under the content. A text view sizes
+    itself to its own last layout instead, which is why the source box, a
+    bare text view, doesn't need this."""
+
+    def __init__(self):
+        super().__init__()
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_propagate_natural_height(True)
+
+    def do_get_request_mode(self):
+        # A scrolled window reports a constant size, and GTK then never asks it
+        # for a height at a given width at all — the override below would be
+        # dead code without this.
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_height_for_width(self, width):
+        minimum, natural = Gtk.ScrolledWindow.do_get_preferred_height_for_width(self, width)
+        child = self.get_child()
+        # A child that can't scroll itself is wrapped in a viewport, and the
+        # viewport has the same flaw: it answers with its child's height at
+        # any width. Its child is asked instead (the viewport adds nothing to
+        # the size: no border, no padding — ds-transparent).
+        if isinstance(child, Gtk.Viewport):
+            child = child.get_child()
+        if child is not None and child.get_visible():
+            # No horizontal scrolling, and GNOME's scrollbars overlay the
+            # content: the child gets the whole width.
+            natural = child.get_preferred_height_for_width(width)[1]
+        return minimum, max(minimum, natural)
+
+
 class _WrapBox(Gtk.FlowBox):
     """A flow box that asks for no more width than its widest child.
 
@@ -415,10 +454,10 @@ class TranslateView(Gtk.Box):
         source_body.pack_start(self._source_stack, True, True, 0)
         source_body.pack_start(self._source_extra, False, False, 0)
 
-        target_scroll = Gtk.ScrolledWindow()
+        # Its content is a box with a wrapping label (the romanization), not
+        # a bare text view: see _FitScroll.
+        target_scroll = _FitScroll()
         add_classes(target_scroll, "ds-transparent")
-        target_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        target_scroll.set_propagate_natural_height(True)
         self.target_view = Gtk.TextView()
         self.target_view.set_name("target-text")
         add_classes(self.target_view, "ds-text-view")
@@ -586,10 +625,8 @@ class TranslateView(Gtk.Box):
         # As tall as the page on show, up to what the panel has left: the
         # longest of the three cards is the one that scrolls (see _capped), and
         # with a single word that is this one.
-        self._details_scroll = Gtk.ScrolledWindow()
+        self._details_scroll = _FitScroll()
         add_classes(self._details_scroll, "ds-transparent")
-        self._details_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._details_scroll.set_propagate_natural_height(True)
         self._details_scroll.add(self._details_stack)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
