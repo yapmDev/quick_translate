@@ -126,7 +126,7 @@ class TranslatorPanel(Gtk.Window):
             except Exception:
                 ts = Gdk.CURRENT_TIME
             gdk_win.focus(ts)
-        self.view.focus_source()
+        self.view.take_focus()
         return False
 
     def _prefill_from_clipboard(self, clear_if_stale: bool):
@@ -137,7 +137,13 @@ class TranslatorPanel(Gtk.Window):
     def _on_fresh_clipboard(self, text: str, clear_if_stale: bool):
         # The answer comes from another process, so by now the panel may be
         # gone again or the user may already be typing that very text.
-        if not self.get_visible() or text == self.view.get_source_text():
+        if not self.get_visible():
+            return
+        if text == self.view.get_source_text():
+            # Reopened on the copy it already holds: the answer is what is
+            # wanted again, so the source folds as if it had just been pasted.
+            if text:
+                self.view.collapse_source()
             return
         # Hiding the panel does not empty it, so an opening with nothing recent
         # enough to paste would otherwise come up showing the previous session —
@@ -151,6 +157,12 @@ class TranslatorPanel(Gtk.Window):
         # translation, the status and the detection in one go, with no request.
         self.view.set_source_text(text)
         self.view.translate_now()
+        # Brought in from the clipboard to be read, not typed: the source folds
+        # out of the answer's way. An empty box takes the focus, for typing.
+        if text:
+            self.view.collapse_source()
+        else:
+            self.view.focus_source()
 
     def _show(self):
         self._position_panel()

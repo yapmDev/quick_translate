@@ -23,6 +23,7 @@
 /* ---- panes -------------------------------------------------- */
 
 #source-text,
+#source-preview,
 #target-text {
     padding: 12px 16px;
 }

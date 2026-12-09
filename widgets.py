@@ -37,6 +37,11 @@ SHORTCUT_MODS = Gdk.ModifierType.CONTROL_MASK
 # Gap between the panel's floating rows, from base.css's spacing set.
 ROW_GAP = 8
 
+# What the source box folds down to while the focus is elsewhere: the answer is
+# what the panel is opened to read, so a long text gives its height to the
+# translation instead of making it scroll. Taking the focus back unfolds it.
+COLLAPSED_LINES = 2
+
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
@@ -201,6 +206,39 @@ class TranslateView(Gtk.Box):
         source_scroll.add(self.source_view)
         self.source_view.connect("size-allocate", self._on_text_view_allocated)
 
+        # The folded source: the same text, cut at COLLAPSED_LINES with an
+        # ellipsis. Not editable — a click, or Tab landing on it, unfolds the
+        # box with the focus in it (_on_set_focus). Focusable for that reason
+        # only: the text view is unreachable by keyboard while it is folded.
+        self._source_preview = Gtk.Label(xalign=0, yalign=0)
+        self._source_preview.set_name("source-preview")
+        self._source_preview.set_line_wrap(True)
+        self._source_preview.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self._source_preview.set_lines(COLLAPSED_LINES)
+        self._source_preview.set_ellipsize(Pango.EllipsizeMode.END)
+        # A wrapping label asks for its whole text on one line as its natural
+        # width, and the panel is as wide as its content asks: left alone it
+        # would stretch the window across the monitor. One character asked for,
+        # and it wraps to whatever width the card hands it.
+        self._source_preview.set_max_width_chars(1)
+        self._preview_box = Gtk.EventBox()
+        self._preview_box.set_can_focus(True)
+        self._preview_box.set_tooltip_text("Click to edit")
+        self._preview_box.add(self._source_preview)
+        self._preview_box.connect("button-press-event", lambda *_: self._expand_source())
+
+        # Not homogeneous: the card is as tall as whichever of the two is up.
+        self._source_stack = Gtk.Stack()
+        self._source_stack.set_vhomogeneous(False)
+        self._source_stack.set_hhomogeneous(False)
+        self._source_stack.add_named(source_scroll, "edit")
+        self._source_stack.add_named(self._preview_box, "folded")
+        # Both children stay visible: a stack only switches between visible
+        # ones, and draws and sizes just the current one.
+        source_scroll.show_all()
+        self._preview_box.show_all()
+        self._source_stack.set_visible_child_name("edit")
+
         target_scroll = Gtk.ScrolledWindow()
         add_classes(target_scroll, "ds-transparent")
         target_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -223,7 +261,7 @@ class TranslateView(Gtk.Box):
         # as tall as its text: the panel grows with what it holds instead of
         # splitting a fixed height. Should the two together outgrow the cap,
         # the box shares the shortfall out and both scroll.
-        source_card = self._hover_card(source_scroll, source_actions)
+        source_card = self._hover_card(self._source_stack, source_actions)
         self.target_card = self._hover_card(
             target_body, target_actions, corner=self.status_label)
         # Shown only when there is something to show (_update_actions), so the
@@ -388,7 +426,61 @@ class TranslateView(Gtk.Box):
         return True
 
     def focus_source(self):
+        self._expand_source()
+
+    def take_focus(self):
+        """Put the focus where the panel left it: in the source box, unless the
+        box is folded — raising the panel must not unfold it."""
+        if self._source_stack.get_visible_child_name() == "edit":
+            self.source_view.grab_focus()
+
+    def collapse_source(self):
+        """Fold the source box and take the focus out of it — for a panel that
+        was opened to read the answer to a text it brought in itself."""
+        # Focus first, fold second: a stack that switches away from the child
+        # holding the focus hands it to the new one — here the folded text,
+        # which would take that as Tab landing on it and unfold right away.
+        window = self.get_toplevel()
+        if isinstance(window, Gtk.Window):
+            window.set_focus(None)
+        self._collapse_source()
+
+    # ---- folding the source -----------------------------------------
+
+    def do_hierarchy_changed(self, previous):
+        # The focus is the window's, and only the window says where it moved:
+        # a text view's own focus-out also fires when the whole panel loses
+        # focus to another app, which must leave the box as it was.
+        window = self.get_toplevel()
+        if window is not previous and isinstance(window, Gtk.Window):
+            window.connect_after("set-focus", self._on_set_focus)
+
+    def _on_set_focus(self, _window, widget):
+        if widget is self._preview_box:
+            # Tab landed on the folded text: that is asking to edit it. Not
+            # from inside the focus change itself, which is still under way.
+            GLib.idle_add(self._expand_source)
+        elif widget is not None and widget is not self.source_view:
+            self._collapse_source()
+
+    def _collapse_source(self):
+        # An empty box has nothing to fold, and folded it would be a blank
+        # line the user has to click before typing.
+        if self.get_source_text().strip():
+            self._source_stack.set_visible_child_name("folded")
+
+    def _expand_source(self):
+        self._source_stack.set_visible_child_name("edit")
         self.source_view.grab_focus()
+        return False
+
+    def _update_preview(self):
+        # A summary, not the text: line breaks would spend the two lines on
+        # blank space, so every run of whitespace reads as one space.
+        text = " ".join(self.get_source_text().split())
+        self._source_preview.set_text(text)
+        if not text:
+            self._source_stack.set_visible_child_name("edit")
 
     def translate_now(self):
         self._cancel_pending()
@@ -400,6 +492,7 @@ class TranslateView(Gtk.Box):
         # Not debounced: the button follows the text on screen, not the
         # translation the text will eventually ask for.
         self._update_actions()
+        self._update_preview()
         self._cancel_pending()
         self._debounce_timeout = GLib.timeout_add(DEBOUNCE_MS, self._run_translation)
 
