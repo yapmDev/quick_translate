@@ -49,6 +49,10 @@ COPY_ICON = "edit-copy-symbolic"
 COPIED_ICON = "object-select-symbolic"
 COPY_TOOLTIP = "Copy translation (Ctrl+C)"
 
+# What an empty source box says. GTK3's text view has no placeholder of its
+# own, so this is a label laid over it (see _build_ui).
+SOURCE_PLACEHOLDER = "Type or paste text to translate"
+
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
@@ -240,11 +244,27 @@ class TranslateView(Gtk.Box):
         self._source_stack = Gtk.Stack()
         self._source_stack.set_vhomogeneous(False)
         self._source_stack.set_hhomogeneous(False)
-        self._source_stack.add_named(source_scroll, "edit")
+        # The placeholder: a muted label over the empty box, at the spot the
+        # first line of text will take. Pass-through, so a click on it lands
+        # in the text view underneath; shown only while the buffer is empty
+        # (_on_source_changed), hence no-show-all against the panel's show_all.
+        self._placeholder = Gtk.Label(label=SOURCE_PLACEHOLDER, xalign=0)
+        self._placeholder.set_name("source-placeholder")
+        add_classes(self._placeholder, "ds-text-muted")
+        self._placeholder.set_ellipsize(Pango.EllipsizeMode.END)
+        self._placeholder.set_halign(Gtk.Align.FILL)
+        self._placeholder.set_valign(Gtk.Align.START)
+        source_edit = Gtk.Overlay()
+        source_edit.add(source_scroll)
+        source_edit.add_overlay(self._placeholder)
+        source_edit.set_overlay_pass_through(self._placeholder, True)
+        self._placeholder.set_no_show_all(True)
+
+        self._source_stack.add_named(source_edit, "edit")
         self._source_stack.add_named(self._preview_box, "folded")
         # Both children stay visible: a stack only switches between visible
         # ones, and draws and sizes just the current one.
-        source_scroll.show_all()
+        source_edit.show_all()
         self._preview_box.show_all()
         self._source_stack.set_visible_child_name("edit")
 
@@ -284,6 +304,7 @@ class TranslateView(Gtk.Box):
         self.pack_start(source_card, True, True, 0)
         self.pack_start(self.target_card, True, True, 0)
 
+        self._placeholder.set_visible(not self.get_source_text())
         # Reads both boxes, so it waits until they exist.
         self._sync_speak_button()
         self._update_actions()
@@ -508,6 +529,7 @@ class TranslateView(Gtk.Box):
         # translation the text will eventually ask for.
         self._update_actions()
         self._update_preview()
+        self._placeholder.set_visible(not self.get_source_text())
         self._cancel_pending()
         self._debounce_timeout = GLib.timeout_add(DEBOUNCE_MS, self._run_translation)
 
