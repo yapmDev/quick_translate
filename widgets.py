@@ -18,14 +18,18 @@ from language_chooser import LanguageChooser
 # against whatever budget it is keeping.
 DEBOUNCE_MS = 800
 
-# The source is always "auto": Google detects it, and the language it answered
-# with is shown in the translation card's header, ahead of the target selector.
-# Longest language name is 21 characters; past this a name ellipsizes instead
-# of widening the header.
+# Row 0 of the source selector, and where it starts: Google detects the
+# language. What it detected is appended to the row once there is an answer, so
+# a misdetection is visible right where it is corrected.
+AUTO_LABEL = "Auto"
+# Longest language name is 21 characters, and the auto row carries one on top
+# of its own word; past this a name ellipsizes instead of widening the header.
 LANG_WIDTH_CHARS = 21
-# Between the detected language and the target selector: the direction, read
-# left to right.
-DIRECTION_ARROW = "→"
+# Between the source and target selectors: the direction, read left to right.
+# An icon rather than "→" in the caption size, which was too faint to read as
+# the thing that ties the two together; the theme's symbolic arrow, at the size
+# of the buttons' icons on the same row.
+DIRECTION_ICON = "go-next-symbolic"
 # The selectors only offer the languages the user keeps (see prefs.py). The
 # last row is the way out of that short list: it is not a language, it opens the
 # full one — hence an id no language code can collide with.
@@ -137,10 +141,14 @@ class TranslateView(Gtk.Box):
         # languages its selector offers — both from the last run. There is no
         # source to remember: it is always "auto".
         self._target, self._favorites = prefs.load()
-        # The language the last answer was detected as, shown in the header.
+        # The source language: "auto" unless the user corrected a detection by
+        # hand. A correction is about the text in the box, not a setting — it
+        # is not saved, and new text (reset_source) puts the panel back on auto.
+        self._source = translate_mod.AUTO
+        # The language the last answer was detected as, shown on the auto row.
         self._detected: str | None = None
-        # Raised while the selector is moved from code: it fires "changed"
-        # either way, and its handler translates.
+        # Raised while the selectors are moved from code: they fire "changed"
+        # either way, and their handlers translate.
         self._syncing = False
         self._debounce_timeout: int | None = None
         # Responses arrive out of order (a short text typed after a long one can
@@ -204,24 +212,25 @@ class TranslateView(Gtk.Box):
         return max(minimum, min(natural, self._max_height))
 
     def _build_ui(self):
+        self.combo_source, self._source_store = self._build_lang_combo(
+            "Language of the original text — pick one if Google got it wrong")
         self.combo_target, self._target_store = self._build_lang_combo(
             "Language of the translation")
         self._reload_lang_model()
+        self.combo_source.connect("changed", self._on_source_lang_changed)
         self.combo_target.connect("changed", self._on_target_lang_changed)
 
         # The direction actually used, read left to right at the top of the
-        # translation: what Google detected, an arrow, the target selector.
-        # The detected half is only there once an answer has said what it is.
-        self.detected_label = Gtk.Label(label="", xalign=0)
-        add_classes(self.detected_label, "ds-caption", "ds-text-muted")
-        self.detected_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.detected_label.set_max_width_chars(LANG_WIDTH_CHARS)
-        self.detected_label.set_tooltip_text("Language detected by Google")
-        self._direction_arrow = Gtk.Label(label=DIRECTION_ARROW)
-        add_classes(self._direction_arrow, "ds-caption", "ds-text-muted")
+        # translation: the source ("Auto · Portuguese" until corrected), an
+        # arrow, the target.
+        self._direction_arrow = Gtk.Image.new_from_icon_name(
+            DIRECTION_ICON, Gtk.IconSize.SMALL_TOOLBAR)
+        # Icons are secondary in the design system; a symbolic icon takes its
+        # colour from the CSS one.
+        add_classes(self._direction_arrow, "ds-text-secondary")
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         header.set_name("target-header")
-        header.pack_start(self.detected_label, False, False, 0)
+        header.pack_start(self.combo_source, False, False, 0)
         header.pack_start(self._direction_arrow, False, False, 0)
         header.pack_start(self.combo_target, False, False, 0)
 
@@ -290,10 +299,6 @@ class TranslateView(Gtk.Box):
         for button in (self.btn_clear, self.btn_speak, self.btn_copy):
             button.set_no_show_all(True)
             button.get_child().show()
-        # Same for the detected language and its arrow: shown by _set_detected.
-        for label in (self.detected_label, self._direction_arrow):
-            label.set_no_show_all(True)
-
         # Ctrl+<key> → the button it presses (handle_shortcut). Each one is
         # written into its button's tooltip too, which is where it is found.
         self._shortcuts = {
@@ -626,17 +631,35 @@ class TranslateView(Gtk.Box):
         keep = set(self._favorites) | {current}
         return [entry for entry in translate_mod.LANGUAGES if entry[0] in keep]
 
+    def _auto_label(self) -> str:
+        if self._detected:
+            return f"{AUTO_LABEL} · {translate_mod.language_name(self._detected)}"
+        return AUTO_LABEL
+
     def _reload_lang_model(self):
-        """Rebuild the short list and put the selection back on it."""
+        """Rebuild both short lists and put the selections back on them."""
         self._syncing = True
-        self._target_store.clear()
-        for code, name in self._visible_languages(self._target):
-            self._target_store.append([code, name])
-        self._target_store.append([SHOW_ALL, SHOW_ALL_LABEL])
-        self.combo_target.set_active_id(self._target)
+        for store, combo, current, auto_row in (
+                (self._source_store, self.combo_source, self._source, True),
+                (self._target_store, self.combo_target, self._target, False)):
+            store.clear()
+            if auto_row:
+                # Always row 0: _set_detected relabels it in place.
+                store.append([translate_mod.AUTO, self._auto_label()])
+            for code, name in self._visible_languages(current):
+                store.append([code, name])
+            store.append([SHOW_ALL, SHOW_ALL_LABEL])
+            combo.set_active_id(current)
         self._syncing = False
 
     # ---- public API -------------------------------------------------
+
+    def reset_source(self):
+        """Back to detecting the source: a language picked by hand corrected
+        the text that was in the box, and says nothing about the next one."""
+        if self._source != translate_mod.AUTO:
+            self._source = translate_mod.AUTO
+            self._reload_lang_model()
 
     def set_source_text(self, text: str):
         buf = self.source_view.get_buffer()
@@ -748,16 +771,18 @@ class TranslateView(Gtk.Box):
             self._set_translation("")
             self._show_extras({})
             self._set_status("")
-            # There is nothing left to have detected. The target stays put: it
-            # is a choice made in the selector, not something the box implies.
+            # There is nothing left to have detected, nor a text for a hand-
+            # picked source to be about. The target stays put: it is a choice
+            # made in the selector, not something the box implies.
             self._set_detected(None)
+            self.reset_source()
             return False
 
         self._set_status("")
         self._set_busy(True)
         threading.Thread(
             target=self._worker,
-            args=(request_id, text, translate_mod.AUTO, self._target),
+            args=(request_id, text, self._source, self._target),
             daemon=True,
         ).start()
         return False
@@ -774,9 +799,12 @@ class TranslateView(Gtk.Box):
         if request_id != self._request_id:
             return False
         self._set_busy(False)
-        self._set_detected(result["source"])
+        # With a source picked by hand, Google just echoes it back: there is
+        # no detection to show.
+        auto = self._source == translate_mod.AUTO
+        self._set_detected(result["source"] if auto else None)
 
-        if result["source"] == self._target:
+        if auto and result["source"] == self._target:
             # Detection landed on the target itself, so what came back is the
             # input again. "Auto" means "get me out of whatever this is", so the
             # panel turns around and asks for the alternate target — by moving
@@ -896,13 +924,33 @@ class TranslateView(Gtk.Box):
         return translate_mod.ALTERNATE_TARGET
 
     def _set_detected(self, code: str | None):
-        """Show what Google detected the text as, ahead of the target — or
-        nothing, while there is no answer to have detected anything."""
+        """Show what Google detected the text as on the source selector's auto
+        row — or just "Auto", while there is nothing detected."""
         self._detected = code
-        if code:
-            self.detected_label.set_text(translate_mod.language_name(code))
-        self.detected_label.set_visible(code is not None)
-        self._direction_arrow.set_visible(code is not None)
+        # Relabelling a row in place emits no "changed": nothing to guard.
+        self._source_store[0][1] = self._auto_label()
+
+    def _select_source(self, source: str):
+        """Correct the source language by hand (or go back to auto).
+
+        Picking the language the panel translates *into* turns the pair
+        around, as a swap would — the target becomes the source picked before,
+        or the alternate when that was auto (never the detection being
+        corrected: that is the language the text is *not* in) — rather than
+        asking Google to turn Spanish into Spanish."""
+        previous = self._source
+        self._source = source
+        if source != translate_mod.AUTO:
+            if source not in self._favorites:
+                self._favorites.append(source)
+            if source == self._target:
+                # Not _select_target: the target is the panel's doing here, so
+                # it must not be starred.
+                self._target = (previous if previous not in (translate_mod.AUTO, source)
+                                else self._alternate_to(source))
+        self._reload_lang_model()
+        self._update_actions()
+        prefs.save(self._target, self._favorites)
 
     def _select_target(self, target: str, picked: bool = False):
         """Move the panel to a target language, and remember it.
@@ -975,9 +1023,21 @@ class TranslateView(Gtk.Box):
         code = self._picked(combo)
         if code is None or code == self._target:
             return
-        # Picking the language the text was detected as is settled by the auto
-        # pivot in _on_success, like any other detection landing on the target.
+        if code == self._source:
+            # The source picked by hand, now asked for as the target: the pair
+            # turns around. (With auto, picking the language the text was
+            # detected as is settled by the pivot in _on_success instead.)
+            self._source = self._target
         self._select_target(code, picked=True)
+        self.translate_now()
+
+    def _on_source_lang_changed(self, combo):
+        if self._syncing:
+            return
+        code = self._picked(combo)
+        if code is None or code == self._source:
+            return
+        self._select_source(code)
         self.translate_now()
 
     # ---- what comes with the translation ------------------------------

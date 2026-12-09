@@ -1,7 +1,8 @@
 """What the panel remembers about languages: the target last used and the
-short list its selector offers before "Show all…". No GTK. There is no source
-to remember — it is always "auto" — so a "source" left in the file by an older
-version is ignored.
+short list its selectors offer before "Show all…". No GTK. There is no source
+to remember: it is "auto" unless corrected by hand, and a correction is about
+one text, not a setting — so a "source" left in the file by an older version is
+ignored.
 
 A missing or corrupt file means "no memory yet", and
 a write failure is swallowed: forgetting a language choice is never a reason to

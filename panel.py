@@ -155,6 +155,9 @@ class TranslatorPanel(Gtk.Window):
             return
         # Empty text runs the translation too — that is what clears the
         # translation, the status and the detection in one go, with no request.
+        # A new text is detected afresh: a source picked by hand was about the
+        # one this replaces.
+        self.view.reset_source()
         self.view.set_source_text(text)
         self.view.translate_now()
         # Brought in from the clipboard to be read, not typed: the source folds

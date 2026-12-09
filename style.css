@@ -47,17 +47,11 @@
 }
 
 
-/* The translation's header: detected language → target selector, on
+/* The translation's header: source selector → target selector, on
    top of the text. Inset like the actions in the corners, and nothing
    underneath it — the text's own top padding is the gap. */
 #target-header {
     padding: 8px 8px 0 8px;
-}
-
-/* The detected language lines up with the selector's text, which
-   sits inside the combo button's own padding. */
-#target-header > label:first-child {
-    padding-left: 8px;
 }
 
 /* The dictionary card: its tabs in the header, inset like the
