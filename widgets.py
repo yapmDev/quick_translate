@@ -2,6 +2,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
+import html
+import re
 import threading
 import prefs
 import translate as translate_mod
@@ -56,6 +58,68 @@ SOURCE_PLACEHOLDER = "Type or paste text to translate"
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
+# The dictionary card's tabs, in the order they are offered: (stack name,
+# title). Only the ones the answer has something for are there at all.
+DETAIL_TABS = (
+    ("dictionary", "Translations"),
+    ("definitions", "Definitions"),
+    ("examples", "Examples"),
+)
+# A dictionary translation's frequency (1-3, see translate._frequency). The
+# translations of a part of speech are listed under these, most common first.
+FREQUENCY_NAMES = {3: "Common", 2: "Uncommon", 1: "Rare"}
+
+# Google marks the word in an example, and the corrected words in a spelling
+# suggestion, with <b>/<i>. Those two tags become Pango's; everything else in
+# the string is text, escaped.
+_HTML_TAG = re.compile(r"(</?[bi]>)")
+
+
+def _html_markup(text: str) -> str:
+    """Google's tagged HTML as Pango markup, or as plain escaped text if the
+    tags don't make well-formed markup (a label given bad markup shows nothing)."""
+    parts = _HTML_TAG.split(text)
+    markup = "".join(
+        part if _HTML_TAG.fullmatch(part) else GLib.markup_escape_text(html.unescape(part))
+        for part in parts)
+    try:
+        Pango.parse_markup(markup, -1, "\0")
+    except GLib.Error:
+        plain = "".join(p for p in parts if not _HTML_TAG.fullmatch(p))
+        return GLib.markup_escape_text(html.unescape(plain))
+    return markup
+
+
+def _wrap_label(text: str = "", *classes: str, markup: bool = False) -> Gtk.Label:
+    """A left-aligned label that wraps to whatever width it is given.
+
+    max_width_chars(1): a wrapping label's natural width is its whole text on
+    one line, and the panel is as wide as its content asks — left alone, one
+    long definition would stretch it across the monitor."""
+    label = Gtk.Label(xalign=0, yalign=0)
+    label.set_line_wrap(True)
+    label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    label.set_max_width_chars(1)
+    label.set_hexpand(True)
+    if markup:
+        label.set_markup(text)
+    else:
+        label.set_text(text)
+    add_classes(label, *classes)
+    return label
+
+
+class _WrapBox(Gtk.FlowBox):
+    """A flow box that asks for no more width than its widest child.
+
+    A flow box's natural width is as many children as fit on a line, side by
+    side — the same trap as a wrapping label's (see _wrap_label): the panel
+    would widen to hold every chip on one row instead of wrapping them."""
+
+    def do_get_preferred_width(self):
+        minimum, _natural = Gtk.FlowBox.do_get_preferred_width(self)
+        return minimum, minimum
+
 
 class TranslateView(Gtk.Box):
     """Source box and translation box — the whole app, really."""
@@ -92,6 +156,17 @@ class TranslateView(Gtk.Box):
         # The once-a-second tick that counts a rate-limit block down in the
         # status label and retries when it is over (_start_countdown).
         self._countdown_timeout: int | None = None
+        # Everything the last answer said besides the translation, and what it
+        # offered as translations: its own first, then its alternatives — the
+        # chips under the text are these minus the one on screen.
+        self._extras: dict = {}
+        self._options: list[str] = []
+        # The source text the spelling suggestion is for (_on_correction).
+        self._correction = ""
+        # The dictionary tab last chosen by hand, kept across answers so that
+        # looking words up one after another stays on the same view.
+        self._details_tab: str | None = None
+        self._filling_details = False
 
         self._build_ui()
 
@@ -271,6 +346,38 @@ class TranslateView(Gtk.Box):
         self._preview_box.show_all()
         self._source_stack.set_visible_child_name("edit")
 
+        # Under the source, from the answer: how it reads in Latin script, and
+        # what Google thinks was meant to be typed. Outside the stack, so the
+        # folded source keeps them too.
+        self._source_translit = _wrap_label("", "ds-caption", "ds-text-muted")
+        self._source_translit.set_lines(COLLAPSED_LINES)
+        self._source_translit.set_ellipsize(Pango.EllipsizeMode.END)
+        correction_hint = Gtk.Label(label="Did you mean")
+        add_classes(correction_hint, "ds-caption", "ds-text-muted")
+        self._correction_button = Gtk.Button()
+        add_classes(self._correction_button,
+                    "ds-button-bare", "ds-text-accent", "ds-caption")
+        self._correction_button.set_tooltip_text("Translate this instead")
+        correction_text = Gtk.Label(xalign=0)
+        correction_text.set_ellipsize(Pango.EllipsizeMode.END)
+        self._correction_button.add(correction_text)
+        self._correction_button.connect("clicked", self._on_correction)
+        self._correction_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._correction_row.pack_start(correction_hint, False, False, 0)
+        self._correction_row.pack_start(self._correction_button, False, False, 0)
+        self._correction_row.show_all()
+        self._source_extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self._source_extra.set_name("source-extra")
+        self._source_extra.pack_start(self._source_translit, False, False, 0)
+        self._source_extra.pack_start(self._correction_row, False, False, 0)
+        # Each of them, and the row as a whole (it has padding even empty), is
+        # up only while the answer has something for it (_show_extras).
+        for widget in (self._source_translit, self._correction_row, self._source_extra):
+            widget.set_no_show_all(True)
+        source_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        source_body.pack_start(self._source_stack, True, True, 0)
+        source_body.pack_start(self._source_extra, False, False, 0)
+
         target_scroll = Gtk.ScrolledWindow()
         add_classes(target_scroll, "ds-transparent")
         target_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -281,19 +388,41 @@ class TranslateView(Gtk.Box):
         self.target_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.target_view.set_editable(False)
         self.target_view.set_cursor_visible(False)
-        target_scroll.add(self.target_view)
-        self.target_view.connect("size-allocate", self._on_text_view_allocated)
+        # The romanization scrolls with the text it spells out: it is as long
+        # as the translation. Never pasted into, the translation box doesn't
+        # need _on_text_view_allocated — and it no longer owns the scroll.
+        self._target_translit = _wrap_label("", "ds-caption", "ds-text-muted")
+        self._target_translit.set_name("target-translit")
+        self._target_translit.set_no_show_all(True)
+        target_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        target_content.pack_start(self.target_view, True, True, 0)
+        target_content.pack_start(self._target_translit, False, False, 0)
+        target_scroll.add(target_content)
+
+        # Other ways to say the whole text, as chips: one click and it is the
+        # translation — the one copied, the one read out (_use_alternative).
+        self._alternatives = _WrapBox()
+        self._alternatives.set_name("target-alternatives")
+        add_classes(self._alternatives, "ds-chips")
+        self._alternatives.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._alternatives.set_homogeneous(False)
+        self._alternatives.set_row_spacing(4)
+        self._alternatives.set_column_spacing(4)
+        self._alternatives.set_max_children_per_line(100)
+        self._alternatives.set_no_show_all(True)
+
         # The header sits above the text, inside the card: the language belongs
         # to the translation, so that is where it is chosen.
         target_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         target_body.pack_start(header, False, False, 0)
         target_body.pack_start(target_scroll, True, True, 0)
+        target_body.pack_start(self._alternatives, False, False, 0)
 
         # Source on top, translation underneath, each on its own card and each
         # as tall as its text: the panel grows with what it holds instead of
         # splitting a fixed height. Should the two together outgrow the cap,
         # the box shares the shortfall out and both scroll.
-        source_card = self._hover_card(self._source_stack, source_actions)
+        source_card = self._hover_card(source_body, source_actions)
         # The status label floats over the translation's bottom-left corner, and
         # for good: an error must be seen without going looking.
         self.target_card = self._hover_card(
@@ -304,8 +433,11 @@ class TranslateView(Gtk.Box):
         self.target_card.show_all()
         self.target_card.set_no_show_all(True)
 
+        self.details_card = self._build_details_card()
+
         self.pack_start(source_card, True, True, 0)
         self.pack_start(self.target_card, True, True, 0)
+        self.pack_start(self.details_card, True, True, 0)
 
         self._placeholder.set_visible(not self.get_source_text())
         # Reads both boxes, so it waits until they exist.
@@ -400,6 +532,42 @@ class TranslateView(Gtk.Box):
         if event.detail != Gdk.NotifyType.INFERIOR:
             revealer.set_reveal_child(False)
         return False
+
+    def _build_details_card(self) -> Gtk.Widget:
+        """The dictionary: what the answer says about the word itself, a tab
+        per kind (DETAIL_TABS), under the translation. It only comes with words
+        and short expressions — for a sentence Google sends none of it, and the
+        card is not there (_update_actions)."""
+        self._details_stack = Gtk.Stack()
+        self._details_stack.set_vhomogeneous(False)
+        self._details_stack.set_hhomogeneous(False)
+        self._details_stack.connect("notify::visible-child-name", self._on_details_tab)
+
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(self._details_stack)
+        switcher.get_style_context().remove_class("linked")
+        add_classes(switcher, "ds-tabs", "ds-caption")
+        switcher.set_halign(Gtk.Align.START)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        header.set_name("details-header")
+        header.pack_start(switcher, False, False, 0)
+
+        # As tall as the page on show, up to what the panel has left: the
+        # longest of the three cards is the one that scrolls (see _capped), and
+        # with a single word that is this one.
+        self._details_scroll = Gtk.ScrolledWindow()
+        add_classes(self._details_scroll, "ds-transparent")
+        self._details_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._details_scroll.set_propagate_natural_height(True)
+        self._details_scroll.add(self._details_stack)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        body.pack_start(header, False, False, 0)
+        body.pack_start(self._details_scroll, True, True, 0)
+        card = self._hover_card(body, None)
+        card.show_all()
+        card.set_no_show_all(True)
+        return card
 
     def _build_lang_combo(self, tooltip: str):
         """An empty selector over (code, name) rows, filled by _fill_store: the
@@ -551,6 +719,7 @@ class TranslateView(Gtk.Box):
 
         if not text.strip():
             self._set_translation("")
+            self._show_extras({})
             self._set_status("")
             # There is nothing left to have detected. The target stays put: it
             # is a choice made in the selector, not something the box implies.
@@ -590,6 +759,7 @@ class TranslateView(Gtk.Box):
             return False
 
         self._set_translation(result["text"])
+        self._show_extras(result)
         self._set_status("")
         return False
 
@@ -714,6 +884,9 @@ class TranslateView(Gtk.Box):
         # The translation card itself only exists on screen once there is an
         # answer — a translation, or an error saying why there isn't one.
         self.target_card.set_visible(translation or self._status_error)
+        # The dictionary is about the answer on screen: none, no dictionary.
+        self.details_card.set_visible(
+            translation and bool(self._details_stack.get_children()))
         self.btn_copy.set_visible(translation)
         # Nothing to read out, or a target language Google has no voice for.
         self.btn_speak.set_visible(translation and tts.has_voice(self._target))
@@ -753,6 +926,181 @@ class TranslateView(Gtk.Box):
         # pivot in _on_success, like any other detection landing on the target.
         self._select_target(code, picked=True)
         self.translate_now()
+
+    # ---- what comes with the translation ------------------------------
+
+    def _show_extras(self, result: dict):
+        """Lay out everything the answer carried besides the translation, or
+        clear it all for an empty `result`. Each piece is only on screen while
+        it has something in it."""
+        self._extras = result
+        main = result.get("text", "")
+        self._options = [main, *result.get("alternatives", ())] if main else []
+
+        source_translit = result.get("source_translit", "")
+        self._source_translit.set_text(source_translit)
+        self._source_translit.set_tooltip_text(source_translit or None)
+        self._source_translit.set_visible(bool(source_translit))
+
+        self._correction = result.get("correction", "")
+        markup = result.get("correction_markup", "")
+        self._correction_button.get_child().set_markup(
+            _html_markup(markup) if markup else GLib.markup_escape_text(self._correction))
+        self._correction_row.set_visible(bool(self._correction))
+        self._source_extra.set_visible(bool(source_translit or self._correction))
+
+        self._sync_alternatives()
+        self._fill_details(result)
+        self._update_actions()
+
+    def _sync_alternatives(self):
+        """Chips for every option the answer offered but the one on screen, and
+        the romanization only while it is of the text it was sent with."""
+        current = self.get_translation()
+        for child in self._alternatives.get_children():
+            self._alternatives.remove(child)
+        for option in self._options:
+            if option == current:
+                continue
+            chip = Gtk.Button(label=option)
+            add_classes(chip, "ds-chip", "ds-chip-text")
+            chip.set_tooltip_text("Use this translation")
+            chip.connect("clicked", lambda _b, text=option: self._use_alternative(text))
+            chip.show()
+            self._alternatives.add(chip)
+            # The flow box's own child wrapper is a focus stop of its own; the
+            # chip inside it is the one that does something.
+            chip.get_parent().set_can_focus(False)
+            chip.get_parent().show()
+        self._alternatives.set_visible(bool(self._alternatives.get_children()))
+
+        translit = self._extras.get("target_translit", "")
+        own = bool(translit) and bool(self._options) and current == self._options[0]
+        self._target_translit.set_text(translit if own else "")
+        self._target_translit.set_visible(own)
+
+    def _use_alternative(self, text: str):
+        """Make one of the answer's alternatives the translation: the text in
+        the box is what is copied and read out, so the choice is made there."""
+        self._set_translation(text)
+        self._sync_alternatives()
+
+    def _on_correction(self, _btn):
+        if self._correction:
+            self.set_source_text(self._correction)
+            self.translate_now()
+
+    def _on_details_tab(self, stack, _pspec):
+        if not self._filling_details and stack.get_visible_child_name():
+            self._details_tab = stack.get_visible_child_name()
+
+    def _fill_details(self, result: dict):
+        """One page per kind the answer has something for, back on the tab
+        last chosen if this answer has it too."""
+        self._filling_details = True
+        for child in self._details_stack.get_children():
+            self._details_stack.remove(child)
+        builders = {
+            "dictionary": (result.get("dictionary"), self._dictionary_page),
+            "definitions": (result.get("definitions"), self._definitions_page),
+            "examples": (result.get("examples"), self._examples_page),
+        }
+        for name, title in DETAIL_TABS:
+            data, build = builders[name]
+            if data:
+                page = build(data)
+                page.set_name("details-page")
+                page.show_all()
+                self._details_stack.add_titled(page, name, title)
+        if self._details_tab and self._details_stack.get_child_by_name(self._details_tab):
+            self._details_stack.set_visible_child_name(self._details_tab)
+        self._details_scroll.get_vadjustment().set_value(0)
+        self._filling_details = False
+
+    @staticmethod
+    def _part_of_speech(pos: str) -> Gtk.Label:
+        label = Gtk.Label(label=pos.capitalize(), xalign=0)
+        add_classes(label, "ds-caption", "ds-strong", "ds-text-muted")
+        return label
+
+    def _dictionary_page(self, groups) -> Gtk.Widget:
+        """The word's translations by part of speech, each with the source words
+        it translates back to — sorted into common, uncommon and rare, under a
+        heading each."""
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for pos, entries in groups:
+            group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            if pos:
+                group.pack_start(self._part_of_speech(pos), False, False, 0)
+            # One grid for the whole part of speech, headings included as rows
+            # across both columns: the words then line up from one band to the
+            # next instead of each band sizing its own column.
+            grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+            row = 0
+            for frequency, name in FREQUENCY_NAMES.items():
+                band = [e for e in entries if e[2] == frequency]
+                if not band:
+                    continue
+                heading = Gtk.Label(label=name, xalign=0.5)
+                # The accent, not bold: bold muted is the part of speech above,
+                # and the band is a level under it.
+                add_classes(heading, "ds-caption", "ds-text-accent")
+                heading.set_hexpand(True)
+                if row:
+                    # The gap a band leaves before the next, from the spacing set.
+                    heading.set_margin_top(8)
+                grid.attach(heading, 0, row, 2, 1)
+                row += 1
+                for word, reverse, _frequency in band:
+                    word_label = Gtk.Label(label=word, xalign=0, yalign=0)
+                    word_label.set_line_wrap(True)
+                    word_label.set_max_width_chars(LANG_WIDTH_CHARS)
+                    grid.attach(word_label, 0, row, 1, 1)
+                    grid.attach(_wrap_label(", ".join(reverse), "ds-caption", "ds-text-muted"),
+                                1, row, 1, 1)
+                    row += 1
+            group.pack_start(grid, False, False, 0)
+            page.pack_start(group, False, False, 0)
+        return page
+
+    def _definitions_page(self, groups) -> Gtk.Widget:
+        """Meanings of the source word, numbered, each with an example and a
+        few words that say much the same."""
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for pos, senses, loose_synonyms in groups:
+            group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            if pos:
+                group.pack_start(self._part_of_speech(pos), False, False, 0)
+            for number, (gloss, example, synonyms) in enumerate(senses, start=1):
+                sense = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                index = Gtk.Label(label=f"{number}.", xalign=1, yalign=0)
+                add_classes(index, "ds-text-muted")
+                sense.pack_start(index, False, False, 0)
+                text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                text.pack_start(_wrap_label(gloss), False, False, 0)
+                if example:
+                    text.pack_start(_wrap_label(
+                        f"“{example}”", "ds-caption", "ds-text-secondary", "ds-quote"),
+                        False, False, 0)
+                if synonyms:
+                    text.pack_start(self._synonyms_label(synonyms), False, False, 0)
+                sense.pack_start(text, True, True, 0)
+                group.pack_start(sense, False, False, 0)
+            for synonyms in loose_synonyms:
+                group.pack_start(self._synonyms_label(synonyms), False, False, 0)
+            page.pack_start(group, False, False, 0)
+        return page
+
+    @staticmethod
+    def _synonyms_label(synonyms) -> Gtk.Label:
+        return _wrap_label("Similar: " + ", ".join(synonyms), "ds-caption", "ds-text-muted")
+
+    def _examples_page(self, examples) -> Gtk.Widget:
+        """Sentences using the word, the word in bold."""
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for example in examples:
+            page.pack_start(_wrap_label(_html_markup(example), markup=True), False, False, 0)
+        return page
 
     # ---- actions -----------------------------------------------------
 

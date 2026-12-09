@@ -111,6 +111,11 @@
     font-weight: bold;
 }
 
+/* Text quoted rather than said: an example of a word in use. */
+.ds-quote {
+    font-style: italic;
+}
+
 .ds-text-secondary   { color: @ds_secondary_fg; }
 .ds-text-muted       { color: @ds_muted_fg; }
 .ds-text-accent      { color: @ds_accent; }
@@ -346,6 +351,51 @@
 
 .ds-chip-destructive:hover {
     background-color: @ds_destructive;
+}
+
+/* A chip that carries a word or two instead of an icon: room on the sides
+   for the text, the same height and frame. */
+.ds-chip-text {
+    padding: 0 8px;
+    color: @ds_text;
+}
+
+/* A run of chips that wraps (a Gtk.FlowBox). The theme pads each
+   flowboxchild, which would push the first chip in from the edge
+   everything else lines up on; the gap between chips is the box's own
+   spacing instead. */
+.ds-chips flowboxchild {
+    padding: 0;
+}
+
+/* Tabs: views of one thing to switch between (a Gtk.StackSwitcher — take
+   its `linked` class off, or the theme frames them as one button group).
+   Text only, the current one in the accent and underlined: framed buttons
+   would read as actions, and switching views is not one. */
+.ds-tabs button,
+.ds-tabs button:hover,
+.ds-tabs button:active,
+.ds-tabs button:checked {
+    min-height: 30px;
+    padding: 0 8px;
+    background-image: none;
+    background-color: transparent;
+    color: @ds_muted_fg;
+    border: none;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    box-shadow: none;
+    text-shadow: none;
+    outline-style: none;
+}
+
+.ds-tabs button:hover {
+    color: @ds_fg;
+}
+
+.ds-tabs button:checked {
+    color: @ds_accent;
+    border-bottom-color: @ds_accent;
 }
 
 .ds-entry {
