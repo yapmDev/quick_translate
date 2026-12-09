@@ -292,6 +292,17 @@
     border-color: @ds_destructive;
 }
 
+/* A button acknowledging that its action just happened (a copy, a save):
+   set from code for a moment, then taken off. The hover look, held still,
+   so it reads the same whether or not the pointer is still on it — and
+   pairs with swapping the icon for a check, so it is not colour alone. */
+.ds-button-done,
+.ds-button-done:hover {
+    background-color: @ds_accent;
+    color: @ds_on_accent;
+    border-color: @ds_accent;
+}
+
 /* No frame at all, for an action set inside content, where a bordered
    control would read as part of the content itself. Give it its colour
    with a text class. */

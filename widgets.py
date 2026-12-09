@@ -42,6 +42,13 @@ ROW_GAP = 8
 # translation instead of making it scroll. Taking the focus back unfolds it.
 COLLAPSED_LINES = 2
 
+# How long the copy button shows its check after a copy: long enough to be seen
+# from the corner of the eye, short enough to be back before the next one.
+COPIED_FEEDBACK_MS = 1200
+COPY_ICON = "edit-copy-symbolic"
+COPIED_ICON = "object-select-symbolic"
+COPY_TOOLTIP = "Copy translation (Ctrl+C)"
+
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
@@ -76,6 +83,8 @@ class TranslateView(Gtk.Box):
         # The most height the view may ask for (set_max_height). Past it the
         # text boxes scroll instead of making the panel taller.
         self._max_height: int | None = None
+        # The timer that puts the copy button back after its check (_show_copied).
+        self._copied_timeout: int | None = None
 
         self._build_ui()
 
@@ -152,9 +161,10 @@ class TranslateView(Gtk.Box):
 
         self.btn_copy = Gtk.Button()
         add_classes(self.btn_copy, "ds-button", "ds-button-icon")
-        self.btn_copy.add(Gtk.Image.new_from_icon_name(
-            "edit-copy-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
-        self.btn_copy.set_tooltip_text("Copy translation (Ctrl+C)")
+        self._copy_icon = Gtk.Image.new_from_icon_name(
+            COPY_ICON, Gtk.IconSize.SMALL_TOOLBAR)
+        self.btn_copy.add(self._copy_icon)
+        self.btn_copy.set_tooltip_text(COPY_TOOLTIP)
         self.btn_copy.connect("clicked", self._on_copy)
 
         # Every action here is conditional (see _update_actions), so none of
@@ -178,18 +188,17 @@ class TranslateView(Gtk.Box):
             Gdk.KEY_c: self.btn_copy,
         }
 
-        # Every action floats over the bottom-right corner of the box it
-        # acts on — clear over the source; listen and copy over the translation
-        # — and only while the pointer is on that box (_hover_card): they take
-        # no height of their own. pack_end stacks right to left, so copy takes
-        # the very corner. The status label floats bottom-left instead, and
-        # outside the hover: an error must be seen without going looking.
+        # Clear floats over the source's bottom-right corner, only while the
+        # pointer is on that box (_hover_card): it takes no height of its own.
         source_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         source_actions.pack_end(self.btn_clear, False, False, 0)
 
-        target_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        target_actions.pack_end(self.btn_copy, False, False, 0)
-        target_actions.pack_end(self.btn_speak, False, False, 0)
+        # Listen and copy sit at the far end of the translation's header, the
+        # row the language already takes: there they cover none of the text,
+        # and are on screen whenever they would do something. pack_end stacks
+        # right to left, so copy takes the very end.
+        header.pack_end(self.btn_copy, False, False, 0)
+        header.pack_end(self.btn_speak, False, False, 0)
 
         source_scroll = Gtk.ScrolledWindow()
         add_classes(source_scroll, "ds-transparent")
@@ -262,8 +271,10 @@ class TranslateView(Gtk.Box):
         # splitting a fixed height. Should the two together outgrow the cap,
         # the box shares the shortfall out and both scroll.
         source_card = self._hover_card(self._source_stack, source_actions)
+        # The status label floats over the translation's bottom-left corner, and
+        # for good: an error must be seen without going looking.
         self.target_card = self._hover_card(
-            target_body, target_actions, corner=self.status_label)
+            target_body, None, corner=self.status_label)
         # Shown only when there is something to show (_update_actions), so the
         # panel's show_all must not turn it on. Its own contents are shown now,
         # before the flag goes up — show_all stops at a no-show-all widget.
@@ -323,11 +334,23 @@ class TranslateView(Gtk.Box):
         return True
 
     def _hover_card(self, content, actions, corner=None) -> Gtk.Widget:
-        """A card holding `content`, with `actions` floating over its
+        """A card holding `content`, with `actions` (if any) floating over its
         bottom-right corner while the pointer is on it, and `corner` (if any)
         floating over its bottom-left one for good."""
         overlay = Gtk.Overlay()
         overlay.add(content)
+
+        card = add_classes(Gtk.EventBox(), "ds-view", "ds-float")
+        card.set_above_child(False)
+        card.add(overlay)
+
+        if corner is not None:
+            corner.set_halign(Gtk.Align.START)
+            corner.set_valign(Gtk.Align.END)
+            overlay.add_overlay(corner)
+
+        if actions is None:
+            return card
 
         actions.set_name("card-actions")
         actions.set_halign(Gtk.Align.END)
@@ -342,15 +365,7 @@ class TranslateView(Gtk.Box):
         revealer.add(actions)
         overlay.add_overlay(revealer)
 
-        if corner is not None:
-            corner.set_halign(Gtk.Align.START)
-            corner.set_valign(Gtk.Align.END)
-            overlay.add_overlay(corner)
-
-        card = add_classes(Gtk.EventBox(), "ds-view", "ds-float")
-        card.set_above_child(False)
         card.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
-        card.add(overlay)
         card.connect("enter-notify-event", lambda *_: revealer.set_reveal_child(True))
         card.connect("leave-notify-event", self._on_card_leave, revealer)
         return card
@@ -561,6 +576,10 @@ class TranslateView(Gtk.Box):
 
     def _set_translation(self, text: str):
         self.target_view.get_buffer().set_text(text)
+        # The check was about the text that was there: a new one is uncopied.
+        if self._copied_timeout:
+            GLib.source_remove(self._copied_timeout)
+            self._reset_copy_button()
         # Whatever is playing belongs to the text that was there a moment ago,
         # so a new translation silences it: the box and the speakers must not
         # disagree. It also drops any audio still on its way.
@@ -679,7 +698,25 @@ class TranslateView(Gtk.Box):
 
     def _on_copy(self, _btn):
         if self.copy_translation():
-            self._set_status("Translation copied")
+            self._show_copied()
+
+    def _show_copied(self):
+        """Say "copied" on the button itself, for a moment — a status line
+        would sit over the very translation that was just copied."""
+        if self._copied_timeout:
+            GLib.source_remove(self._copied_timeout)
+        self._copy_icon.set_from_icon_name(COPIED_ICON, Gtk.IconSize.SMALL_TOOLBAR)
+        self.btn_copy.get_style_context().add_class("ds-button-done")
+        self.btn_copy.set_tooltip_text("Copied")
+        self._copied_timeout = GLib.timeout_add(
+            COPIED_FEEDBACK_MS, self._reset_copy_button)
+
+    def _reset_copy_button(self):
+        self._copied_timeout = None
+        self._copy_icon.set_from_icon_name(COPY_ICON, Gtk.IconSize.SMALL_TOOLBAR)
+        self.btn_copy.get_style_context().remove_class("ds-button-done")
+        self.btn_copy.set_tooltip_text(COPY_TOOLTIP)
+        return False
 
     # ---- speech -------------------------------------------------------
 
