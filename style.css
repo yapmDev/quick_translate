@@ -70,16 +70,15 @@
     padding: 12px 16px;
 }
 
-/* What floats over a text box's bottom corners: the actions (on hover)
-   on the right, the status on the left. Inset like the text itself. */
-#card-actions,
-#status-label {
+/* What floats over a text box's bottom-right corner: the actions, on
+   hover. Inset like the text itself. */
+#card-actions {
     margin: 8px;
 }
 
-/* As tall as the buttons next to it, so the two line up. */
+/* In the translation's header, after the selector: set off from it like
+   the selector's own text is from its frame. */
 #status-label {
-    min-height: 30px;
     padding: 0 8px;
 }
 

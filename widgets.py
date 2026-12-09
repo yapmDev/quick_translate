@@ -55,6 +55,11 @@ COPY_TOOLTIP = "Copy translation (Ctrl+C)"
 # own, so this is a label laid over it (see _build_ui).
 SOURCE_PLACEHOLDER = "Type or paste text to translate"
 
+# How long a translation may take before the header shows it is on its way.
+# Most answers (all cached ones) land well inside this: a spinner that flashed
+# for every one of them would be noise, not news.
+BUSY_DELAY_MS = 300
+
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
 
@@ -148,6 +153,12 @@ class TranslateView(Gtk.Box):
         # Whether status_label is showing an error: one keeps the translation
         # card up even with no translation in it, since that is where it reads.
         self._status_error = False
+        # A translation is out and its spinner is (or is about to be) up — see
+        # _set_busy. The timer is the delay before it shows.
+        self._busy_timeout: int | None = None
+        # The audio for the translation is downloading: the speak button spins
+        # instead of showing its icon, and a click cancels.
+        self._speech_pending = False
         # The most height the view may ask for (set_max_height). Past it the
         # text boxes scroll instead of making the panel taller.
         self._max_height: int | None = None
@@ -214,16 +225,30 @@ class TranslateView(Gtk.Box):
         header.pack_start(self._direction_arrow, False, False, 0)
         header.pack_start(self.combo_target, False, False, 0)
 
-        # Transient status/error messages only: the direction that was actually
-        # used lives in the header.
-        # It floats over the translation box's text, so it carries its own
-        # ground, and it is only on screen while it has something to say
-        # (_set_status) — an empty one would still be a patch over the text.
+        # A translation on its way: a spinner after the selector, not a line of
+        # text — the answer being replaced stays readable, whole, until the new
+        # one lands (_set_busy).
+        self._busy_spinner = Gtk.Spinner()
+        self._busy_spinner.set_tooltip_text("Translating…")
+        self._busy_spinner.set_valign(Gtk.Align.CENTER)
+        self._busy_spinner.set_no_show_all(True)
+        header.pack_start(self._busy_spinner, False, False, 0)
+
+        # What went wrong, when something did: an error, or the countdown of a
+        # rate-limit block. In the room between the selector and the actions —
+        # floated over the text, as it used to be, it covered a one-line
+        # translation whole. Shown only while it has something to say
+        # (_set_status).
         self.status_label = Gtk.Label(label="", xalign=0)
         self.status_label.set_name("status-label")
-        add_classes(self.status_label, "ds-caption", "ds-text-muted", "ds-overlay")
-        self.status_label.set_ellipsize(3)
+        add_classes(self.status_label, "ds-caption", "ds-text-muted")
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        # An ellipsizing label asks for its whole text as its natural width,
+        # and the panel is as wide as its content asks: a long error would
+        # widen it. It gets whatever the header has left instead (expand).
+        self.status_label.set_max_width_chars(1)
         self.status_label.set_no_show_all(True)
+        header.pack_start(self.status_label, True, True, 0)
 
         self.btn_clear = Gtk.Button()
         add_classes(self.btn_clear, "ds-button", "ds-button-icon")
@@ -238,7 +263,14 @@ class TranslateView(Gtk.Box):
         add_classes(self.btn_speak, "ds-button", "ds-button-icon")
         self._speak_icon = Gtk.Image.new_from_icon_name(
             "audio-volume-high-symbolic", Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_speak.add(self._speak_icon)
+        # While the audio downloads the button spins in place of its icon: the
+        # wait is the button's, so that is where it shows (_sync_speak_button).
+        self._speak_spinner = Gtk.Spinner()
+        self._speak_face = Gtk.Stack()
+        self._speak_face.add_named(self._speak_icon, "icon")
+        self._speak_face.add_named(self._speak_spinner, "loading")
+        self._speak_face.show_all()
+        self.btn_speak.add(self._speak_face)
         self.btn_speak.connect("clicked", self._on_speak)
 
         self.btn_copy = Gtk.Button()
@@ -423,10 +455,10 @@ class TranslateView(Gtk.Box):
         # splitting a fixed height. Should the two together outgrow the cap,
         # the box shares the shortfall out and both scroll.
         source_card = self._hover_card(source_body, source_actions)
-        # The status label floats over the translation's bottom-left corner, and
+        # The status label is in the header, above the text it is about.
         # for good: an error must be seen without going looking.
         self.target_card = self._hover_card(
-            target_body, None, corner=self.status_label)
+            target_body, None)
         # Shown only when there is something to show (_update_actions), so the
         # panel's show_all must not turn it on. Its own contents are shown now,
         # before the flag goes up — show_all stops at a no-show-all widget.
@@ -489,21 +521,15 @@ class TranslateView(Gtk.Box):
             button.clicked()
         return True
 
-    def _hover_card(self, content, actions, corner=None) -> Gtk.Widget:
+    def _hover_card(self, content, actions) -> Gtk.Widget:
         """A card holding `content`, with `actions` (if any) floating over its
-        bottom-right corner while the pointer is on it, and `corner` (if any)
-        floating over its bottom-left one for good."""
+        bottom-right corner while the pointer is on it."""
         overlay = Gtk.Overlay()
         overlay.add(content)
 
         card = add_classes(Gtk.EventBox(), "ds-view", "ds-float")
         card.set_above_child(False)
         card.add(overlay)
-
-        if corner is not None:
-            corner.set_halign(Gtk.Align.START)
-            corner.set_valign(Gtk.Align.END)
-            overlay.add_overlay(corner)
 
         if actions is None:
             return card
@@ -718,6 +744,7 @@ class TranslateView(Gtk.Box):
         request_id = self._request_id
 
         if not text.strip():
+            self._set_busy(False)
             self._set_translation("")
             self._show_extras({})
             self._set_status("")
@@ -726,7 +753,8 @@ class TranslateView(Gtk.Box):
             self._set_detected(None)
             return False
 
-        self._set_status("Translating…")
+        self._set_status("")
+        self._set_busy(True)
         threading.Thread(
             target=self._worker,
             args=(request_id, text, translate_mod.AUTO, self._target),
@@ -745,6 +773,7 @@ class TranslateView(Gtk.Box):
     def _on_success(self, request_id: int, result: dict):
         if request_id != self._request_id:
             return False
+        self._set_busy(False)
         self._set_detected(result["source"])
 
         if result["source"] == self._target:
@@ -766,6 +795,7 @@ class TranslateView(Gtk.Box):
     def _on_failure(self, request_id: int, message: str):
         if request_id != self._request_id:
             return False
+        self._set_busy(False)
         self._set_status(message, error=True)
         self._start_countdown()
         return False
@@ -800,6 +830,28 @@ class TranslateView(Gtk.Box):
             style.remove_class("ds-text-destructive")
             style.add_class("ds-text-muted")
         self._update_actions()
+
+    def _set_busy(self, busy: bool):
+        """Say a translation is on its way — after BUSY_DELAY_MS, so that a
+        quick answer never shows a spinner at all — or that it has landed."""
+        if self._busy_timeout:
+            GLib.source_remove(self._busy_timeout)
+            self._busy_timeout = None
+        if busy:
+            self._busy_timeout = GLib.timeout_add(BUSY_DELAY_MS, self._show_busy)
+            return
+        self._busy_spinner.stop()
+        self._busy_spinner.hide()
+        self._update_actions()
+
+    def _show_busy(self):
+        self._busy_timeout = None
+        self._busy_spinner.start()
+        self._busy_spinner.show()
+        # The first translation has no card to show it in yet: it comes up
+        # with the spinner (_update_actions).
+        self._update_actions()
+        return False
 
     # ---- rate limit ----------------------------------------------------
 
@@ -883,7 +935,8 @@ class TranslateView(Gtk.Box):
         translation = bool(self.get_translation().strip())
         # The translation card itself only exists on screen once there is an
         # answer — a translation, or an error saying why there isn't one.
-        self.target_card.set_visible(translation or self._status_error)
+        self.target_card.set_visible(
+            translation or self._status_error or self._busy_spinner.get_visible())
         # The dictionary is about the answer on screen: none, no dictionary.
         self.details_card.set_visible(
             translation and bool(self._details_stack.get_children()))
@@ -1135,20 +1188,23 @@ class TranslateView(Gtk.Box):
     def stop_audio(self):
         """Silence the panel, and drop any audio still downloading."""
         self._speech_id += 1
+        self._speech_pending = False
         tts.stop()
         self._sync_speak_button()
 
     def _on_speak(self, _btn):
-        if tts.is_playing():
+        # Playing or still downloading, the button is a stop: a sound that
+        # starts seconds after the user changed their mind is worse than none.
+        if tts.is_playing() or self._speech_pending:
             self.stop_audio()
-            self._set_status("")
             return
         text = self.get_translation().strip()
         if not text:
             return
         self._speech_id += 1
         speech_id = self._speech_id
-        self._set_status("Generating audio…")
+        self._speech_pending = True
+        self._sync_speak_button()
         threading.Thread(
             target=self._speech_worker,
             args=(speech_id, text, self._target),
@@ -1167,6 +1223,7 @@ class TranslateView(Gtk.Box):
         if speech_id != self._speech_id:
             # The translation moved on while this was downloading.
             return False
+        self._speech_pending = False
         self._set_status("")
         tts.play(data, self._on_playback_done)
         self._sync_speak_button()
@@ -1175,6 +1232,8 @@ class TranslateView(Gtk.Box):
     def _on_speech_failure(self, speech_id: int, message: str):
         if speech_id != self._speech_id:
             return False
+        self._speech_pending = False
+        self._sync_speak_button()
         self._set_status(message, error=True)
         self._start_countdown()
         # A language that turned out to have no voice takes the button with it.
@@ -1191,5 +1250,12 @@ class TranslateView(Gtk.Box):
         self._speak_icon.set_from_icon_name(
             "media-playback-stop-symbolic" if playing else "audio-volume-high-symbolic",
             Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_speak.set_tooltip_text(
-            "Stop (Ctrl+P)" if playing else "Listen to the translation (Ctrl+P)")
+        if self._speech_pending:
+            self._speak_spinner.start()
+            self._speak_face.set_visible_child_name("loading")
+            tooltip = "Generating audio… (Ctrl+P to cancel)"
+        else:
+            self._speak_spinner.stop()
+            self._speak_face.set_visible_child_name("icon")
+            tooltip = "Stop (Ctrl+P)" if playing else "Listen to the translation (Ctrl+P)"
+        self.btn_speak.set_tooltip_text(tooltip)
