@@ -44,9 +44,16 @@ class TranslatorPanel(Gtk.Window):
 
         self._load_css()
         self.view = TranslateView()
+        # The full language list takes the view's place rather than opening a
+        # window of its own (see language_chooser.py): two pages, of which the
+        # panel is as tall as the one on screen.
+        self._pages = Gtk.Stack()
+        self._pages.set_vhomogeneous(False)
+        self._pages.add_named(self.view, "translate")
+        self.view.show_languages = self._show_languages
         if rounded:
-            add_classes(self.view, "ds-dialog")
-        self.add(self.view)
+            add_classes(self._pages, "ds-dialog")
+        self.add(self._pages)
         self._position_panel()
 
         self.connect("key-press-event", self._on_key_press)
@@ -90,7 +97,19 @@ class TranslatorPanel(Gtk.Window):
         self.view.set_max_height(max_h)
         geometry_mod.apply_geometry(self, x, y, w)
 
+    def _show_languages(self, chooser):
+        self._pages.add_named(chooser, "languages")
+        chooser.show_all()
+        self._pages.set_visible_child(chooser)
+        chooser.focus_search()
+
     def _on_key_press(self, _widget, event):
+        page = self._pages.get_visible_child()
+        if page is not self.view:
+            # The language list: its keys are its own (Escape goes back to the
+            # translation, not out of the panel), and the view's shortcuts
+            # would press buttons that aren't on screen.
+            return page.handle_key(event)
         if event.keyval == Gdk.KEY_Escape:
             self._hide()
             return True
@@ -115,6 +134,8 @@ class TranslatorPanel(Gtk.Window):
         # Every hide path goes through here, so it is the only place audio has
         # to be silenced: a panel that is gone must not still be talking.
         self.view.stop_audio()
+        # Opening the panel is about a translation: it comes back on that page.
+        self.view.close_chooser()
         self._hidden_at = time.monotonic()
         self.hide()
 
@@ -187,6 +208,8 @@ class TranslatorPanel(Gtk.Window):
         if not self.get_visible():
             self._show()
             return
+        # "Translate this" is about the translation page.
+        self.view.close_chooser()
         self.present()
         GLib.idle_add(self._request_focus)
         GLib.idle_add(self._prefill_from_clipboard, False)

@@ -66,6 +66,8 @@ BUSY_DELAY_MS = 300
 
 SHOW_ALL = "__show_all__"
 SHOW_ALL_LABEL = "Show all…"
+# The full language list's height, or the panel's cap if that is lower.
+CHOOSER_HEIGHT = 420
 
 # The dictionary card's tabs, in the order they are offered: (stack name,
 # title). Only the ones the answer has something for are there at all.
@@ -189,6 +191,10 @@ class TranslateView(Gtk.Box):
         # Raised while the selectors are moved from code: they fire "changed"
         # either way, and their handlers translate.
         self._syncing = False
+        # The full language list while it is open (see _open_chooser), and how
+        # the panel puts it in its own place — set by TranslatorPanel.
+        self._chooser = None
+        self.show_languages = None
         self._debounce_timeout: int | None = None
         # Responses arrive out of order (a short text typed after a long one can
         # come back first), so every result carries the id of the request that
@@ -731,6 +737,9 @@ class TranslateView(Gtk.Box):
     def take_focus(self):
         """Put the focus where the panel left it: in the source box, unless the
         box is folded — raising the panel must not unfold it."""
+        if self._chooser is not None:
+            self._chooser.focus_search()
+            return
         if self._source_stack.get_visible_child_name() == "edit":
             self.source_view.grab_focus()
 
@@ -1036,36 +1045,63 @@ class TranslateView(Gtk.Box):
         # Nothing to read out, or a target language Google has no voice for.
         self.btn_speak.set_visible(translation and tts.has_voice(self._target))
 
-    def _picked(self, combo) -> str | None:
+    def _picked(self, combo, apply) -> str | None:
         """The language the user just chose in `combo`, or None if none was.
 
         The "show all" row is not a language: it puts the selector back where it
-        was and hands over to the full chooser, whose answer takes its place.
+        was and hands over to the full chooser, whose answer is given to `apply`
+        later, once it closes.
         """
         code = combo.get_active_id()
         if code != SHOW_ALL:
             return code
         self._reload_lang_model()
-        return self._open_chooser()
+        # Not from inside this handler: `changed` comes while the combo's popup
+        # is still being taken down, in the middle of the event that picked the
+        # row. By the idle it is gone.
+        GLib.idle_add(self._open_chooser, apply)
+        return None
 
-    def _open_chooser(self) -> str | None:
-        parent = self.get_toplevel()
-        chooser = LanguageChooser(
-            parent if isinstance(parent, Gtk.Window) else None, self._favorites)
-        code = chooser.pick()
+    def _open_chooser(self, apply):
+        if self._chooser is not None or self.show_languages is None:
+            return False
+        self._chooser = LanguageChooser(
+            self._favorites, lambda chooser: self._on_chooser_closed(chooser, apply),
+            min(self._max_height or CHOOSER_HEIGHT, CHOOSER_HEIGHT))
+        self.show_languages(self._chooser)
+        return False
+
+    def close_chooser(self):
+        """Close the full language list, if it is open, without picking."""
+        if self._chooser is not None:
+            self._chooser.close()
+
+    def _on_chooser_closed(self, chooser, apply):
+        self._chooser = None
+        # The chooser stands in the panel's place: taking it out gives the
+        # panel back.
+        parent = chooser.get_parent()
+        if parent is not None:
+            parent.remove(chooser)
+        self.take_focus()
         if list(chooser.favorites) != self._favorites:
-            # Starring stands on its own: it has to be kept even when the dialog
-            # was closed without picking a language.
+            # Starring stands on its own: it has to be kept even when the
+            # chooser was closed without picking a language.
             self._favorites = list(chooser.favorites)
             self._reload_lang_model()
             prefs.save(self._target, self._favorites)
-        return code
+        if chooser.chosen is not None:
+            apply(chooser.chosen)
 
     def _on_target_lang_changed(self, combo):
         if self._syncing:
             return
-        code = self._picked(combo)
-        if code is None or code == self._target:
+        code = self._picked(combo, self._apply_target)
+        if code is not None:
+            self._apply_target(code)
+
+    def _apply_target(self, code: str):
+        if code == self._target:
             return
         if code == self._source:
             # The source picked by hand, now asked for as the target: the pair
@@ -1078,8 +1114,12 @@ class TranslateView(Gtk.Box):
     def _on_source_lang_changed(self, combo):
         if self._syncing:
             return
-        code = self._picked(combo)
-        if code is None or code == self._source:
+        code = self._picked(combo, self._apply_source)
+        if code is not None:
+            self._apply_source(code)
+
+    def _apply_source(self, code: str):
+        if code == self._source:
             return
         self._select_source(code)
         self.translate_now()

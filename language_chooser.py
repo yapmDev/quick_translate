@@ -9,28 +9,39 @@ STAR_ON = "starred-symbolic"
 STAR_OFF = "non-starred-symbolic"
 
 
-class LanguageChooser(Gtk.Dialog):
+class LanguageChooser(Gtk.Box):
     """The full language list: search it, pick one, star the ones worth keeping.
 
-    Modal over the panel, because the selector that opened it is waiting for an
-    answer. `pick()` runs it and returns the chosen code (None if it was closed
-    without picking); the favourites it was left with are read off `favorites`,
-    and those survive a dialog that picked nothing — starring is a change of its
-    own, not something the caller only gets as a side effect of a selection.
+    A page of the panel, not a window of its own: it takes the panel's place
+    while it is open (TranslatorPanel.show_languages) and gives it back when it
+    closes. It used to be a modal Gtk.Dialog, and under XWayland that second
+    toplevel intermittently froze after its first frame — GTK3 waits for the
+    window manager to confirm each frame before drawing the next, mutter
+    sometimes never confirmed one for the dialog, and typing, starring and
+    scrolling all went on unseen.
+
+    `on_closed(self)` is called once it is closed: the chosen code is `chosen`
+    (None if it was closed without picking); the favourites it was left with
+    are read off `favorites`, and those survive a chooser that picked nothing —
+    starring is a change of its own, not something the caller only gets as a
+    side effect of a selection.
     """
 
-    def __init__(self, parent, favorites):
-        super().__init__(
-            title="Languages", transient_for=parent, modal=True, destroy_with_parent=True)
-        add_classes(self, "ds-window")
-        self.set_default_size(300, 420)
+    def __init__(self, favorites, on_closed, height: int):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.set_name("lang-chooser-body")
+        # The panel is as tall as its content, and a list of every language
+        # would ask for all of it: a fixed height instead, the panel's cap.
+        self.set_size_request(-1, height)
         self.favorites = list(dict.fromkeys(favorites))
         self.chosen: str | None = None
+        self._on_closed = on_closed
+        self._closed = False
         self._query = ""
         # Row -> code. The rows are only ever reached through this, which keeps
         # the mapping off the widgets and the rows' Python wrappers alive.
         self._codes: dict[Gtk.ListBoxRow, str] = {}
-        # The favourites as the dialog opened: they decide the order, and
+        # The favourites as the chooser opened: they decide the order, and
         # starring while it is open does not move rows (see _build_ui).
         self._pinned = set(self.favorites)
         self._build_ui()
@@ -47,16 +58,16 @@ class LanguageChooser(Gtk.Dialog):
         self.listbox = Gtk.ListBox()
         self.listbox.set_name("lang-list")
         add_classes(self.listbox, "ds-view")
-        # Rows are activated, never selected: picking one closes the dialog, so
-        # a selection would only ever be a highlight left behind.
+        # Rows are activated, never selected: picking one closes the chooser,
+        # so a selection would only ever be a highlight left behind.
         self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
         self.listbox.set_filter_func(self._filter_row)
         self.listbox.set_header_func(self._update_header)
         self.listbox.connect("row-activated", self._on_row_activated)
         # Favourites first, then the rest, each in LANGUAGES order. The order is
-        # fixed when the dialog opens: a row jumping away from under the pointer
-        # the moment its star is clicked would be worse than a list that only
-        # catches up next time.
+        # fixed when the chooser opens: a row jumping away from under the
+        # pointer the moment its star is clicked would be worse than a list
+        # that only catches up next time.
         languages = translate_mod.LANGUAGES
         for code, name in ([e for e in languages if e[0] in self._pinned]
                            + [e for e in languages if e[0] not in self._pinned]):
@@ -66,14 +77,16 @@ class LanguageChooser(Gtk.Dialog):
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(self.listbox)
 
-        body = self.get_content_area()
-        body.set_name("lang-chooser-body")
-        body.set_spacing(8)
-        body.pack_start(self.search, False, False, 0)
-        body.pack_start(scroll, True, True, 0)
+        close = Gtk.Button(label="Close")
+        add_classes(close, "ds-button")
+        close.set_tooltip_text("Back to the translation (Esc)")
+        close.connect("clicked", lambda _b: self.close())
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer.pack_end(close, False, False, 0)
 
-        add_classes(self.add_button("Close", Gtk.ResponseType.CLOSE), "ds-button")
-        self.connect("key-press-event", self._on_key_press)
+        self.pack_start(self.search, False, False, 0)
+        self.pack_start(scroll, True, True, 0)
+        self.pack_start(footer, False, False, 0)
 
     def _build_row(self, code: str, name: str) -> Gtk.ListBoxRow:
         starred = code in self.favorites
@@ -104,24 +117,27 @@ class LanguageChooser(Gtk.Dialog):
 
     # ---- public API -------------------------------------------------
 
-    def pick(self) -> str | None:
-        self.show_all()
+    def focus_search(self):
         self.search.grab_focus()
-        self.run()
-        self.destroy()
-        return self.chosen
 
-    # ---- events -------------------------------------------------------
+    def close(self):
+        """Close without picking (or after _choose): hand the panel back."""
+        if self._closed:
+            return
+        self._closed = True
+        self._on_closed(self)
 
-    def _on_key_press(self, _widget, event):
-        # The toplevel sees the key before the focused widget does, which is the
-        # whole point: Gtk.SearchEntry answers Escape by clearing its own text,
-        # so without this Escape never reaches the dialog while the search box
-        # has the focus it is given on open.
+    def handle_key(self, event) -> bool:
+        # Called by the panel before the focused widget sees the key, which is
+        # the whole point: Gtk.SearchEntry answers Escape by clearing its own
+        # text, so otherwise Escape would never close the chooser while the
+        # search box has the focus it is given on open.
         if event.keyval == Gdk.KEY_Escape:
-            self.response(Gtk.ResponseType.CLOSE)
+            self.close()
             return True
         return False
+
+    # ---- events -------------------------------------------------------
 
     def _update_header(self, row: Gtk.ListBoxRow, before: Gtk.ListBoxRow | None):
         # A line where the favourites end. GTK passes the previous *visible*
@@ -165,4 +181,5 @@ class LanguageChooser(Gtk.Dialog):
 
     def _choose(self, code: str):
         self.chosen = code
-        self.response(Gtk.ResponseType.OK)
+        self.close()
+

@@ -79,8 +79,8 @@
 
 /* ---- language chooser --------------------------------------- */
 
-/* A separate toplevel, but the stylesheet is loaded for the whole
-   screen, so it is styled from here like everything else. */
+/* A page of the panel, in the translation's place while it is open:
+   inset like the cards. */
 #lang-chooser-body {
     padding: 12px 12px 4px 12px;
 }
