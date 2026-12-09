@@ -217,6 +217,22 @@ def rate_limit_message(seconds: int) -> str:
     return f"Google rate-limited us — retry in {seconds} s"
 
 
+def _listed_code(code: str) -> str:
+    """The detected language as a code from LANGUAGES, where there is one.
+
+    The detector answers with regional variants the translator doesn't list —
+    "pt-PT" for European Portuguese — and those are the same language as far
+    as this app is concerned. Left as they come they read as a raw code in the
+    header, and worse, never equal the target: Portuguese text with Portuguese
+    as the target would not trigger the auto pivot and would come back
+    untranslated. The variants that are listed ("zh-CN", "zh-TW") are kept.
+    """
+    if code in LANGUAGE_NAMES:
+        return code
+    base = code.split("-")[0]
+    return base if base in LANGUAGE_NAMES else code
+
+
 def _request(text: str, source: str, target: str) -> tuple[str, str]:
     waiting = cooldown_left()
     if waiting:
@@ -250,7 +266,7 @@ def _request(text: str, source: str, target: str) -> tuple[str, str]:
         # — Google splits long input into sentences and they must be rejoined.
         # payload[2] is the detected source language.
         chunks = [chunk[0] for chunk in payload[0] if chunk and chunk[0]]
-        detected = payload[2] or source
+        detected = _listed_code(payload[2] or source)
     except (IndexError, TypeError) as exc:
         raise TranslationError("Unexpected answer from Google") from exc
 
