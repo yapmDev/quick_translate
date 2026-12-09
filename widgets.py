@@ -89,6 +89,9 @@ class TranslateView(Gtk.Box):
         self._max_height: int | None = None
         # The timer that puts the copy button back after its check (_show_copied).
         self._copied_timeout: int | None = None
+        # The once-a-second tick that counts a rate-limit block down in the
+        # status label and retries when it is over (_start_countdown).
+        self._countdown_timeout: int | None = None
 
         self._build_ui()
 
@@ -594,6 +597,7 @@ class TranslateView(Gtk.Box):
         if request_id != self._request_id:
             return False
         self._set_status(message, error=True)
+        self._start_countdown()
         return False
 
     def _set_translation(self, text: str):
@@ -608,7 +612,11 @@ class TranslateView(Gtk.Box):
         self.stop_audio()
         self._update_actions()
 
-    def _set_status(self, text: str, error: bool = False):
+    def _set_status(self, text: str, error: bool = False, countdown: bool = False):
+        # Anything else taking the label over — a new request, an answer from
+        # the cache, another error — ends the countdown that was on it.
+        if not countdown:
+            self._stop_countdown()
         self.status_label.set_text(text)
         self.status_label.set_visible(bool(text))
         self._status_error = error and bool(text)
@@ -622,6 +630,40 @@ class TranslateView(Gtk.Box):
             style.remove_class("ds-text-destructive")
             style.add_class("ds-text-muted")
         self._update_actions()
+
+    # ---- rate limit ----------------------------------------------------
+
+    def _start_countdown(self):
+        """If the error just shown is the rate-limit block, keep its number
+        live and retry when it runs out.
+
+        Whether an error is the block is asked of the block itself: it is
+        shared with speech, so either failure can be the one that armed it.
+        The retry is the translation only — a cached one costs nothing — and
+        never the audio: a sound starting two minutes after the click would be
+        nobody's idea of an answer.
+        """
+        self._stop_countdown()
+        if translate_mod.cooldown_left():
+            self._countdown_timeout = GLib.timeout_add(1000, self._countdown_tick)
+
+    def _stop_countdown(self):
+        if self._countdown_timeout:
+            GLib.source_remove(self._countdown_timeout)
+            self._countdown_timeout = None
+
+    def _countdown_tick(self):
+        left = translate_mod.cooldown_left()
+        if left:
+            self._set_status(translate_mod.rate_limit_message(left),
+                             error=True, countdown=True)
+            return True
+        # Over. Dropped before anything touches the label: _set_status would
+        # otherwise remove the very source this callback is running in.
+        self._countdown_timeout = None
+        self._set_status("")
+        self.translate_now()
+        return False
 
     # ---- languages ---------------------------------------------------
 
@@ -786,6 +828,7 @@ class TranslateView(Gtk.Box):
         if speech_id != self._speech_id:
             return False
         self._set_status(message, error=True)
+        self._start_countdown()
         # A language that turned out to have no voice takes the button with it.
         self._update_actions()
         return False
