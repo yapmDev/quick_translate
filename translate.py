@@ -153,12 +153,12 @@ LANGUAGES = (
 )
 LANGUAGE_NAMES = dict(LANGUAGES)
 
-# Where the panel starts: detect the text, put it in Spanish. ALTERNATE_TARGET
-# is where it goes instead when detection comes back as the target itself —
-# translating Spanish into Spanish is a no-op, and "auto" means "get me out of
-# whatever this is" (see TranslateView._on_success, which owns that decision so
-# that the selectors always show the direction actually used).
-DEFAULT_SOURCE = AUTO
+# Where the panel starts: the source is always detected, the text goes into
+# Spanish. ALTERNATE_TARGET is where it goes instead when detection comes back
+# as the target itself — translating Spanish into Spanish is a no-op, and
+# "auto" means "get me out of whatever this is" (see TranslateView._on_success,
+# which owns that decision so that the selector always shows the direction
+# actually used).
 DEFAULT_TARGET = "es"
 ALTERNATE_TARGET = "en"
 

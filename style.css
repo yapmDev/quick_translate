@@ -35,13 +35,17 @@
 }
 
 
-/* ---- toolbar ------------------------------------------------ */
+/* The translation's header: detected language → target selector, on
+   top of the text. Inset like the actions in the corners, and nothing
+   underneath it — the text's own top padding is the gap. */
+#target-header {
+    padding: 8px 8px 0 8px;
+}
 
-/* Bare on the ground, so no padding of its own: the 8px gap above it
-   and the view's 8px padding below are its whole margin, the same as
-   every card's. */
-#toolbar {
-    padding: 0;
+/* The detected language lines up with the selector's text, which
+   sits inside the combo button's own padding. */
+#target-header > label:first-child {
+    padding-left: 8px;
 }
 
 /* What floats over a text box's bottom corners: the actions (on hover)

@@ -1,5 +1,7 @@
-"""What the panel remembers about languages: the pair last used and the short
-list the selectors offer before "mostrar todos". No GTK.
+"""What the panel remembers about languages: the target last used and the
+short list its selector offers before "Show all…". No GTK. There is no source
+to remember — it is always "auto" — so a "source" left in the file by an older
+version is ignored.
 
 A missing or corrupt file means "no memory yet", and
 a write failure is swallowed: forgetting a language choice is never a reason to
@@ -22,11 +24,11 @@ def _is_language(code) -> bool:
     return isinstance(code, str) and code in translate_mod.LANGUAGE_NAMES
 
 
-def load() -> tuple[str, str, list[str]]:
-    """(source, target, favorites), with defaults for whatever is unusable.
+def load() -> tuple[str, list[str]]:
+    """(target, favorites), with defaults for whatever is unusable.
 
     Codes that are not in LANGUAGES are dropped rather than carried around —
-    they would show up as blank rows in the selectors.
+    they would show up as blank rows in the selector.
     """
     data = None
     try:
@@ -36,10 +38,6 @@ def load() -> tuple[str, str, list[str]]:
     if not isinstance(data, dict):
         data = {}
 
-    source = data.get("source")
-    if source != translate_mod.AUTO and not _is_language(source):
-        source = translate_mod.DEFAULT_SOURCE
-
     target = data.get("target")
     if not _is_language(target):
         target = translate_mod.DEFAULT_TARGET
@@ -48,18 +46,17 @@ def load() -> tuple[str, str, list[str]]:
     raw = raw if isinstance(raw, list) else []
     favorites = list(dict.fromkeys(code for code in raw if _is_language(code)))
 
-    # An empty short list would leave the selectors with nothing but "mostrar
-    # todos", so the defaults come back instead of being remembered as empty.
-    return source, target, favorites or list(DEFAULT_FAVORITES)
+    # An empty short list would leave the selector with nothing but "Show
+    # all…", so the defaults come back instead of being remembered as empty.
+    return target, favorites or list(DEFAULT_FAVORITES)
 
 
-def save(source: str, target: str, favorites) -> None:
+def save(target: str, favorites) -> None:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         STATE_PATH.write_text(
             json.dumps(
                 {
-                    "source": source,
                     "target": target,
                     "favorites": list(dict.fromkeys(favorites)),
                 },
