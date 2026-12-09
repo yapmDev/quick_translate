@@ -251,8 +251,8 @@ class TranslateView(Gtk.Box):
         return max(minimum, min(natural, self._max_height))
 
     def _build_ui(self):
-        self.combo_source, self._source_store = self._build_lang_combo(
-            "Language of the original text — pick one if Google got it wrong")
+        # Its tooltip says which state it is in (_reload_lang_model).
+        self.combo_source, self._source_store = self._build_lang_combo("")
         self.combo_target, self._target_store = self._build_lang_combo(
             "Language of the translation")
         self._reload_lang_model()
@@ -688,6 +688,13 @@ class TranslateView(Gtk.Box):
             store.append([SHOW_ALL, SHOW_ALL_LABEL])
             combo.set_active_id(current)
         self._syncing = False
+        # What the selector is doing, not a claim that the detection is wrong:
+        # most of the time it isn't.
+        self.combo_source.set_tooltip_text(
+            "Language of the original text, detected automatically. "
+            "Pick one to set it by hand"
+            if self._source == translate_mod.AUTO else
+            "Language of the original text, set by hand. Auto detects it again")
 
     # ---- public API -------------------------------------------------
 
