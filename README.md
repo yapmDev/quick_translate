@@ -25,9 +25,10 @@ file — only the panel's geometry and your language choices.
 - Listen to the translation — click the speaker to hear it read out in the
   target language (the button turns into a stop while it plays). Not every
   language has a voice; the button goes dim for the ones that don't
-- Opens on the monitor of the window you are working in (needs the Focus
-  Monitor GNOME Shell extension; without it, the monitor under the pointer)
-- Follows the system theme (GTK3)
+- Sized for the monitor it opens on — mutter centers it on the monitor under
+  the pointer (needs the Focus Monitor GNOME Shell extension; without it, the
+  size is a share of the first monitor)
+- Follows the system theme (GTK4)
 - systemd user service friendly
 
 ## Requirements
@@ -37,8 +38,8 @@ file — only the panel's geometry and your language choices.
 - To listen to translations: GStreamer — `gir1.2-gstreamer-1.0` and
   `gstreamer1.0-plugins-good`
 - An internet connection (no API key needed)
-- Optional, to open on the focused window's monitor: the Focus Monitor GNOME
-  Shell extension (see below)
+- Optional, to size the panel for the monitor it opens on: the Focus Monitor
+  GNOME Shell extension (see below)
 
 ## Run
 
@@ -46,14 +47,16 @@ file — only the panel's geometry and your language choices.
 python3 main.py
 ```
 
-## Focused monitor (optional)
+## Monitor size (optional)
 
-Under XWayland the app cannot see which window has the focus, so it asks the
-Focus Monitor GNOME Shell extension (`focus-monitor@yapmdev`,
-`~/Projects/gnome-focus-monitor`) over D-Bus. Install it from its repo with
-`make link`, log out and back in (Wayland only picks up new extensions at
-login), then `make enable`. Without it the panel opens on the monitor under
-the pointer.
+Where the panel opens is mutter's call: it centers it on the monitor under the
+pointer. The size has to be decided before that, and a Wayland client can't
+ask which monitor that is, so the app asks the Focus Monitor GNOME Shell
+extension (`focus-monitor@yapmdev`, `~/Projects/gnome-focus-monitor`,
+`GetGeometry`) over D-Bus. Install it from its repo with `make link`,
+log out and back in (Wayland only picks up new or changed extensions at
+login), then `make enable`. Without it the size is a share of the first
+monitor GDK lists.
 
 ## Autostart (systemd user service)
 
