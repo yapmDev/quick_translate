@@ -1,7 +1,7 @@
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Adw, Gtk, Gdk, GLib
 from pathlib import Path
 import time
 import clipboard as clipboard_mod
@@ -10,7 +10,7 @@ from design import add_classes
 from widgets import TranslateView
 
 
-class TranslatorPanel(Gtk.Window):
+class TranslatorPanel(Adw.Window):
     def __init__(self):
         super().__init__()
         self.set_title("Quick Translate")
@@ -36,7 +36,11 @@ class TranslatorPanel(Gtk.Window):
         self._pages.set_vhomogeneous(False)
         self._pages.add_named(self.view, "translate")
         self.view.show_languages = self._show_languages
-        self.set_child(self._pages)
+        # The frame Lyra has: a flat header bar on the window's own ground, no
+        # separator line under it — what Adw.ToolbarView gives by default.
+        toolbar = Adw.ToolbarView(content=self._pages)
+        toolbar.add_top_bar(Adw.HeaderBar())
+        self.set_content(toolbar)
         self._apply_size()
 
         # Capture phase: the window sees a key before the focused text box
