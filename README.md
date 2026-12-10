@@ -7,8 +7,9 @@ file — only the panel's geometry and your language choices.
 
 ## Features
 
-- Tray icon — open the panel
-- Quick translate via hotkey (`SIGUSR1`) — raises the panel, pre-filled with
+- Tray icon — open or close the panel
+- Quick translate via hotkey (`SIGUSR1`) — opens the panel (or closes it, if
+  it is already in front), pre-filled with
   the clipboard and translated on the spot whenever the copy is recent (under
   30 s); otherwise it opens untouched
 - Translates as you type (debounced), detecting the source language
@@ -88,7 +89,8 @@ systemctl --user enable --now quicktranslate.service
 
 Bind `quick_translate_trigger.sh` to a GNOME custom shortcut (Settings →
 Keyboard → Custom Shortcuts). It sends `SIGUSR1` to the service above through
-`systemctl --user kill`, which brings up the panel on the clipboard — starting
+`systemctl --user kill`, which brings up the panel on the clipboard, or puts it
+away if it is already in front, like the tray icon — starting
 the service first if it was stopped. The process shows up as `quick-translate`
 in top, ps and System Monitor.
 

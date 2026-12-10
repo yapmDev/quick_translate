@@ -23,7 +23,7 @@ class TranslatorPanel(Adw.Window):
         self._hidden_at: float = 0.0
         self._focus_lost_at: float = 0.0
         # Whether the next time the window gets the focus is an opening (or a
-        # summon), which then reads the clipboard: only a focused window is
+        # raise), which then reads the clipboard: only a focused window is
         # told what is in it (clipboard.py). None when nothing is waiting.
         self._prefill_pending: bool | None = None
 
@@ -131,7 +131,7 @@ class TranslatorPanel(Adw.Window):
         # paste would otherwise come up showing the previous session — which
         # reads as a stale copy being pasted. Opening it means "translate what I
         # just copied", so no new copy means a clean panel. Only on an opening,
-        # though: re-summoning a panel that is already up must not wipe what
+        # though: raising a panel that is already up must not wipe what
         # the user is in the middle of typing.
         if not text and not clear_if_stale:
             return
@@ -170,20 +170,6 @@ class TranslatorPanel(Adw.Window):
         self.view.take_focus()
         return False
 
-    def summon(self, token: str | None = None):
-        """Hotkey entry point: always come up, never toggle off.
-
-        Re-triggering it re-reads the clipboard rather than hiding the panel —
-        the hotkey is pressed right after copying something, so the intent is
-        always "translate this", never "go away".
-        """
-        if self.get_visible():
-            # "Translate this" is about the translation page.
-            self.view.close_chooser()
-            self._show(token, clear_if_stale=False)
-            return
-        self._show(token, clear_if_stale=True)
-
     def toggle(self, token: str | None = None):
         if self.get_visible():
             # Without keep-above the panel stays visible but buried behind
@@ -191,9 +177,13 @@ class TranslatorPanel(Adw.Window):
             # case the toggle must raise it, not hide it. The focus-out caused
             # by the tray click itself lands a few ms before this call, so a
             # very recent focus loss still counts as "was on top". Raising is
-            # not opening, so it does not touch what is already in the boxes.
+            # not opening, so it never wipes what is in the boxes — but the
+            # hotkey is pressed right after copying, so a copy that is new
+            # since the panel last looked is still brought in, on the
+            # translation page.
             if not self.is_active() and time.monotonic() - self._focus_lost_at > 0.3:
-                self._show(token, clear_if_stale=None)
+                self.view.close_chooser()
+                self._show(token, clear_if_stale=False)
                 return
             self._hide()
         else:

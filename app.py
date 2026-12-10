@@ -79,7 +79,7 @@ class TranslatorApp:
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_sigusr1)
 
     def _on_sigusr1(self):
-        self.panel.summon()
+        self.panel.toggle()
         return GLib.SOURCE_CONTINUE
 
     def run(self):
