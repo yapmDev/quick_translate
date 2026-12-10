@@ -470,7 +470,7 @@ class TranslateView(Gtk.Box):
         target_scroll.set_vexpand(True)
         self.target_view = Gtk.TextView()
         self.target_view.set_name("target-text")
-        add_classes(self.target_view, "ds-text-view")
+        add_classes(self.target_view, "ds-text-view", "ds-text-soft")
         self.target_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.target_view.set_editable(False)
         self.target_view.set_cursor_visible(False)

@@ -10,7 +10,26 @@
 
    Everything here follows the GTK theme — no colour is hardcoded
    and no font is declared — so the app matches whatever the user
-   picked in GNOME, light or dark.
+   picked in GNOME, light or dark, any accent, high contrast included.
+
+   The look is libadwaita's own, the one Lyra wears: low contrast,
+   surfaces told apart by a slightly different ground rather than by
+   lines around them.
+     - Layers, not lines. A card or a control is a translucent wash of
+       the foreground colour over whatever it sits on, so it reads in
+       light and dark alike; a 1px border is kept for the few things
+       that have to stand apart from content under them, and even
+       those are faint.
+     - The accent is a signal, not a paint. It marks focus, the
+       current item and the one primary action — as text, a tint or
+       a thin ring — and is never a solid fill a hover flashes on.
+     - Hover only deepens the wash it is on; it never changes hue.
+
+   This one file is the whole design of every GTK app here —
+   quick_translate, notepanel, display_presets and Lyra. Its original is
+   ~/Projects/tools/design/base.css; each app carries a verbatim copy
+   (tools/design/sync.py puts it there and checks none has drifted). An
+   app adds no colours, shapes or states of its own: at most spacing.
 
    New UI uses what is here before adding anything: an existing token,
    size from the closed set, an existing class. When something new is
@@ -26,8 +45,10 @@
      1. tokens       colours, and the closed set of sizes
      2. typography   the three-step type scale, text colours
      3. surfaces     window, view, bar, dialog, card
-     4. controls     button, entry, combo, chip, inline editing
-     5. popups       menus and combo dropdowns (element selectors)
+     4. controls     button, entry, search, combo, chip, tabs, toggles
+     5. collections  lists, flat preference groups, thumbnails, lines,
+                     drag and drop
+     6. popups       left to libadwaita (see there)
    ============================================================ */
 
 
@@ -37,39 +58,60 @@
    Colours are derived from the theme, never written out. Use the
    token rather than the theme colour it resolves to, so a role can
    be retuned in one place for the whole UI.
+
+   The washes are alpha() of the foreground: over a dark ground they
+   lighten it, over a light one they darken it, by the same small step.
    ============================================================ */
 
-@define-color ds_window_bg     @theme_bg_color;               /* the app's own ground */
-@define-color ds_view_bg       @theme_base_color;             /* where content is typed: fields, editors, button faces */
-@define-color ds_card_bg       shade(@theme_bg_color, 0.85);  /* a surface set on the ground: cards, menus */
-@define-color ds_hover_bg      shade(@theme_bg_color, 0.95);  /* any surface under the pointer, or selected */
+@define-color ds_window_bg     @window_bg_color;              /* the app's own ground */
+@define-color ds_view_bg       @view_bg_color;                /* where content is typed: text boxes */
+@define-color ds_card_bg       @card_bg_color;                /* a surface set on the ground: cards, rows — libadwaita's, as Lyra's rows */
+@define-color ds_fill          alpha(@window_fg_color, 0.07); /* a control at rest: button, entry, chip */
+@define-color ds_hover_bg      alpha(@window_fg_color, 0.10); /* any surface under the pointer */
+@define-color ds_active_bg     alpha(@window_fg_color, 0.15); /* pressed, or open (a combo's list is up) */
 
-@define-color ds_fg            @theme_fg_color;
-@define-color ds_text          @theme_text_color;             /* on @ds_view_bg */
-@define-color ds_secondary_fg  mix(@theme_fg_color, @theme_bg_color, 0.4);  /* icons, form labels */
-@define-color ds_muted_fg      mix(@theme_fg_color, @theme_bg_color, 0.5);  /* captions, hints, counts */
+@define-color ds_fg            @window_fg_color;
+@define-color ds_text          @view_fg_color;                /* on @ds_view_bg */
+@define-color ds_secondary_fg  alpha(@window_fg_color, 0.72); /* icons, form labels */
+@define-color ds_muted_fg      alpha(@window_fg_color, 0.50); /* captions, hints, counts */
 
-@define-color ds_border        @borders;
-@define-color ds_border_subtle @unfocused_borders;
+@define-color ds_border        alpha(@window_fg_color, 0.09); /* the few edges that are drawn */
+@define-color ds_border_subtle alpha(@window_fg_color, 0.05);
 
-@define-color ds_accent        @theme_selected_bg_color;      /* focus, selection, the primary action */
-@define-color ds_on_accent     @theme_selected_fg_color;      /* text on an accent or destructive fill */
-@define-color ds_destructive   @error_color;
-@define-color ds_destructive_hover shade(@error_color, 0.8);
+@define-color ds_accent        @accent_color;                 /* text and thin marks: focus, current item */
+@define-color ds_accent_bg     @accent_bg_color;              /* the accent as a fill (rare: a drop line, a ring) */
+@define-color ds_accent_soft   alpha(@accent_bg_color, 0.16); /* a tint: the primary action, the current item */
+@define-color ds_accent_softer alpha(@accent_bg_color, 0.10);
+@define-color ds_accent_strong alpha(@accent_bg_color, 0.26); /* the tint under the pointer */
+@define-color ds_focus_ring    alpha(@accent_color, 0.45);
+@define-color ds_on_accent     @accent_fg_color;              /* text on a solid accent or destructive fill */
+
+@define-color ds_destructive        @destructive_color;
+@define-color ds_destructive_hover  shade(@destructive_color, 1.15);
+@define-color ds_destructive_soft   alpha(@destructive_bg_color, 0.16);
+@define-color ds_destructive_strong alpha(@destructive_bg_color, 0.26);
 
 /* Text highlights (search matches). Not selection: that is the accent,
    and a match must not read as selected text. Mostly the view's own
    ground, so the text on it keeps the theme's colour in light and dark. */
-@define-color ds_highlight_bg        mix(@warning_color, @theme_base_color, 0.65);
-@define-color ds_highlight_strong_bg mix(@warning_color, @theme_base_color, 0.25);
+@define-color ds_highlight_bg        mix(@warning_bg_color, @view_bg_color, 0.70);
+@define-color ds_highlight_strong_bg mix(@warning_bg_color, @view_bg_color, 0.35);
+
+/* High contrast asks for edges: the washes alone are too faint there. */
+@media (prefers-contrast: more) {
+    @define-color ds_border        alpha(@window_fg_color, 0.50);
+    @define-color ds_border_subtle alpha(@window_fg_color, 0.35);
+    @define-color ds_muted_fg      alpha(@window_fg_color, 0.75);
+}
 
 /* Sizes. A closed set written out by hand: reach for one of these, never a new value.
 
      radius    6px  small — a chip set inside a card
-               8px  control, card, menu
-              10px  dialog
-     height   30px  control (button, entry, combo)
-              22px  chip
+               8px  control (button, entry, combo)
+              12px  card, text box, dialog, overlay
+            9999px  pill — a chip that carries words
+     height   32px  control (button, entry, combo)
+              24px  chip
      spacing   2 4 8 12 16 20 px
      border    1px
 */
@@ -91,6 +133,10 @@
      .ds-caption  0.85em   metadata *about* the body — previews,
                            counts, hints
 
+   Two weights: regular, and 600 for whatever names a thing (a title,
+   a card's heading, the primary action). Never 800/bold on more than
+   one thing in a row: weight is contrast too.
+
    `em` resolves against the parent node, so it multiplies down the
    tree: put a size class on the outermost node of a widget only,
    and never on a child that already inherits the right one.
@@ -99,7 +145,7 @@
 .ds-title {
     color: @ds_fg;
     font-size: 1.15em;
-    font-weight: bold;
+    font-weight: 700;
 }
 
 .ds-caption {
@@ -107,7 +153,7 @@
 }
 
 .ds-strong {
-    font-weight: bold;
+    font-weight: 600;
 }
 
 /* Text quoted rather than said: an example of a word in use. */
@@ -119,6 +165,19 @@
 .ds-text-muted       { color: @ds_muted_fg; }
 .ds-text-accent      { color: @ds_accent; }
 .ds-text-destructive { color: @ds_destructive; }
+
+/* Text that is read rather than written (an answer next to what was typed):
+   a shade softer than typed text, so the two don't compete. On a text view,
+   its `text` node too. */
+.ds-text-soft,
+.ds-text-soft text { color: alpha(@view_fg_color, 0.85); }
+
+/* An inline combo (entry + arrow) in a text colour: every part of it,
+   the arrow included, in every state. */
+.ds-inline-combo.ds-text-accent entry,
+.ds-inline-combo.ds-text-accent menubutton > button {
+    color: @ds_accent;
+}
 
 
 /* ============================================================
@@ -139,26 +198,28 @@
 }
 
 /* A surface that stands on its own on the window's ground, apart from
-   its neighbours rather than sharing an edge with them: its own border
-   and rounded corners. Shape only — the colour comes from the surface
-   class it is combined with (.ds-view). */
+   its neighbours rather than sharing an edge with them: rounded, with
+   the faintest edge — the change of ground does the rest. Shape only:
+   the colour comes from the surface class it is combined with (.ds-view). */
 .ds-float {
-    border: 1px solid @ds_border;
-    border-radius: 10px;
+    border: 1px solid @ds_border_subtle;
+    border-radius: 12px;
 }
 
-/* Something floated over content rather than set beside it (a status
+/* Something floated over content rather than set beside it (actions
    over a text box): it carries the view's ground so the content under
-   it doesn't show through, with a control's corners. */
+   it doesn't show through, and an edge, since that content is the same
+   colour as it is. */
 .ds-overlay {
     background-color: @ds_view_bg;
     border: 1px solid @ds_border;
-    border-radius: 8px;
+    border-radius: 12px;
 }
 
-/* The bar sits below content and needs an edge against it. */
+/* A bar set below content that scrolls: a hairline, so the content
+   reads as going under it rather than ending there. */
 .ds-divider-top {
-    border-top: 1px solid @ds_border;
+    border-top: 1px solid @ds_border_subtle;
 }
 
 /* A window that paints no ground of its own, leaving it to what is
@@ -177,7 +238,7 @@
 .ds-dialog {
     background-color: @ds_window_bg;
     border: 1px solid @ds_border;
-    border-radius: 10px;
+    border-radius: 12px;
 }
 
 .ds-separator {
@@ -208,50 +269,70 @@
     caret-color: @ds_accent;
 }
 
-/* A card: one item on the ground. `.hover`, `.selected` and `.focused`
-   are the class forms of the pseudo-states, for when the pointer or the
-   focus lands on a wrapping event box rather than the painted node — set
-   them from code and the card looks exactly as it would have. */
+/* A card: one item on the ground — a wash, no edge, until it is the
+   current one. `.hover`, `.selected` and `.focused` are the class forms
+   of the pseudo-states, for when the pointer or the focus lands on a
+   wrapping event box rather than the painted node — set them from code
+   and the card looks exactly as it would have.
+
+   The edge is an inset box-shadow, not a border, so a card has the same
+   size whether or not it carries one. */
 .ds-card {
     background-color: @ds_card_bg;
-    border: 1px solid transparent;
-    border-radius: 8px;
+    border: none;
+    border-radius: 12px;
+    box-shadow: none;
 }
 
 .ds-card:hover,
 .ds-card.hover {
     background-color: @ds_hover_bg;
-    border-color: @ds_border_subtle;
 }
 
-/* An accent border, not the theme's dashed focus ring drawn square
-   across the card's rounded corners. */
+/* The current item: tinted with the accent and ringed by it, faintly —
+   the theme's own dashed focus ring is drawn square across the card's
+   rounded corners, so it goes. */
 .ds-card:selected,
-.ds-card.selected,
+.ds-card.selected {
+    outline: none;
+    background-color: @ds_accent_softer;
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, 0.30);
+}
+
+.ds-card.selected:hover,
+.ds-card:selected:hover {
+    background-color: @ds_accent_soft;
+}
+
+/* Keyboard focus: the ring alone, so a focused card that is not the
+   current one doesn't read as if it were. */
 .ds-card.focused {
     outline: none;
-    background-color: @ds_hover_bg;
-    border-color: @ds_accent;
+    box-shadow: inset 0 0 0 1px @ds_focus_ring;
 }
 
 
 /* ============================================================
    4. Controls
 
-   Every framed control shares one surface: the view's ground, a 1px
-   border, an 8px radius and a 30px height. Themes paint a button's
-   face with a background-image gradient and its frame with an inset
-   box-shadow, so neither goes away by setting background-color and
-   border alone — every control here kills both explicitly.
+   Every control shares one surface: a wash of the foreground over
+   whatever it sits on, no border, an 8px radius and a 32px height —
+   libadwaita's own button, so a control here and one of Lyra's are
+   the same thing. Themes paint a button's face with a
+   background-image and its frame with an inset box-shadow, so every
+   control here kills both explicitly.
+
+   Keyboard focus is the theme's (an accent outline on :focus-visible),
+   left alone on purpose: it only shows when the keyboard moved it.
    ============================================================ */
 
 .ds-button {
-    min-height: 30px;
+    min-height: 32px;
     padding: 0 16px;
     background-image: none;
-    background-color: @ds_view_bg;
+    background-color: @ds_fill;
     color: @ds_fg;
-    border: 1px solid @ds_border;
+    border: none;
     border-radius: 8px;
     box-shadow: none;
     text-shadow: none;
@@ -259,52 +340,62 @@
 
 .ds-button:hover {
     background-color: @ds_hover_bg;
-    border-color: @ds_accent;
 }
 
-/* Icon-only: square, and quieter than a labelled button at rest. */
+.ds-button:active,
+.ds-button:checked {
+    background-color: @ds_active_bg;
+}
+
+.ds-button:disabled {
+    opacity: 0.5;
+}
+
+/* Icon-only: square, and with no ground until the pointer is on it, as
+   libadwaita's flat buttons — a row of icons is not a row of boxes. */
 .ds-button-icon {
-    min-width: 30px;
+    min-width: 32px;
     padding: 0 8px;
+    background-color: transparent;
     color: @ds_secondary_fg;
 }
 
-/* A primary or destructive action keeps its colour on the label rather
-   than the fill — the shared surface takes the background, but such an
-   action still must not read as a neutral button — and takes the fill
-   only on hover. */
+.ds-button-icon:hover {
+    background-color: @ds_hover_bg;
+    color: @ds_fg;
+}
+
+/* The primary action: tinted with the accent, its label in it. A tint
+   rather than a solid fill, which in a dark window is the loudest thing
+   on screen; under the pointer the tint only deepens. */
 .ds-button-accent {
+    background-color: @ds_accent_soft;
     color: @ds_accent;
-    font-weight: bold;
+    font-weight: 600;
+}
+
+.ds-button-accent:hover {
+    background-color: @ds_accent_strong;
 }
 
 .ds-button-destructive {
+    background-color: @ds_destructive_soft;
     color: @ds_destructive;
-    font-weight: bold;
-}
-
-.ds-button-icon:hover,
-.ds-button-accent:hover {
-    background-color: @ds_accent;
-    color: @ds_on_accent;
-    border-color: @ds_accent;
+    font-weight: 600;
 }
 
 .ds-button-destructive:hover {
-    background-color: @ds_destructive;
-    color: @ds_on_accent;
-    border-color: @ds_destructive;
+    background-color: @ds_destructive_strong;
 }
 
 /* A button acknowledging that its action just happened (a copy, a save):
-   set from code for a moment, then taken off. The hover look, held still,
-   so it reads the same whether or not the pointer is still on it — and
-   pairs with swapping the icon for a check, so it is not colour alone. */
+   set from code for a moment, then taken off. The accent's tint held
+   still, so it reads the same whether or not the pointer is still on it —
+   and pairs with swapping the icon for a check, so it is not colour alone. */
 .ds-button-done,
 .ds-button-done:hover {
-    background-color: @ds_accent;
-    color: @ds_on_accent;
-    border-color: @ds_accent;
+    background-color: @ds_accent_soft;
+    color: @ds_accent;
 }
 
 /* No frame at all, for an action set inside content, where a bordered
@@ -322,21 +413,27 @@
     outline-style: none;
 }
 
+.ds-button-bare:hover {
+    background-color: transparent;
+    opacity: 0.8;
+}
+
 /* Already coloured at rest, so hover can only deepen it — the cue that
    the pointer is on the action, not that the action is destructive. */
 .ds-button-bare.ds-text-destructive:hover {
     color: @ds_destructive_hover;
+    opacity: 1;
 }
 
-/* A small framed button set inside a card. */
+/* A small button set inside a card. */
 .ds-chip {
-    min-width: 22px;
-    min-height: 22px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 0;
     background-image: none;
-    background-color: transparent;
-    color: @ds_muted_fg;
-    border: 1px solid @ds_border;
+    background-color: @ds_fill;
+    color: @ds_secondary_fg;
+    border: none;
     border-radius: 6px;
     box-shadow: none;
     text-shadow: none;
@@ -344,18 +441,20 @@
 }
 
 .ds-chip:hover {
-    background-color: @ds_accent;
-    color: @ds_on_accent;
+    background-color: @ds_hover_bg;
+    color: @ds_fg;
 }
 
 .ds-chip-destructive:hover {
-    background-color: @ds_destructive;
+    background-color: @ds_destructive_soft;
+    color: @ds_destructive;
 }
 
-/* A chip that carries a word or two instead of an icon: room on the sides
-   for the text, the same height and frame. */
+/* A chip that carries a word or two instead of an icon: a pill, with
+   room on the sides for the text. */
 .ds-chip-text {
-    padding: 0 8px;
+    padding: 0 10px;
+    border-radius: 9999px;
     color: @ds_text;
 }
 
@@ -369,77 +468,110 @@
 
 /* Tabs: views of one thing to switch between (a Gtk.StackSwitcher — take
    its `linked` class off, or the theme frames them as one button group).
-   Text only, the current one in the accent and underlined: framed buttons
-   would read as actions, and switching views is not one. */
+   Text only, the others dimmed and the current one in the accent, the way
+   Lyra's library tabs are: framed buttons would read as actions, and
+   switching views is not one. */
 .ds-tabs button,
 .ds-tabs button:hover,
 .ds-tabs button:active,
 .ds-tabs button:checked {
-    min-height: 30px;
-    padding: 0 8px;
+    min-height: 32px;
+    padding: 0 10px;
     background-image: none;
     background-color: transparent;
     color: @ds_muted_fg;
     border: none;
-    border-bottom: 1px solid transparent;
-    border-radius: 0;
+    border-radius: 8px;
     box-shadow: none;
     text-shadow: none;
     outline-style: none;
+    font-weight: 600;
 }
 
 .ds-tabs button:hover {
+    background-color: @ds_border_subtle;
     color: @ds_fg;
 }
 
-.ds-tabs button:checked {
+.ds-tabs button:checked,
+.ds-tabs button:checked:hover {
+    background-color: transparent;
     color: @ds_accent;
-    border-bottom-color: @ds_accent;
 }
 
+/* A text field. Focus is a thin accent ring drawn inside the field — the
+   field already has the focus most of the time it is on screen (a search
+   box the window opens into), so it must not shout about it. */
 .ds-entry {
-    min-height: 30px;
-    padding: 0 8px;
-    background-color: @ds_view_bg;
+    min-height: 32px;
+    padding: 0 10px;
+    background-image: none;
+    background-color: @ds_fill;
     color: @ds_text;
-    border: 1px solid @ds_border;
+    border: none;
     border-radius: 8px;
+    box-shadow: none;
+    outline: none;
     caret-color: @ds_accent;
 }
 
-.ds-entry:focus {
-    border-color: @ds_accent;
+.ds-entry:hover {
+    background-color: @ds_hover_bg;
+}
+
+.ds-entry:focus,
+.ds-entry:focus-within {
+    background-color: @ds_fill;
+    box-shadow: inset 0 0 0 1px @ds_focus_ring;
+    outline: none;
+}
+
+.ds-entry > image {
+    color: @ds_muted_fg;
+}
+
+/* Every other text field (libadwaita's own: a spin button, an entry in a
+   dialog or a preferences row) gets the same thin ring instead of the
+   theme's 2px one — the one place this file reaches past its `ds-` prefix,
+   because a field must not look focused one way here and another there. */
+entry:focus-within,
+spinbutton:focus-within {
+    outline-width: 1px;
+    outline-offset: -1px;
+    outline-color: @ds_focus_ring;
 }
 
 /* A Gtk.DropDown. Its own background lives on its inner button node,
    not on the dropdown itself — styling the dropdown alone leaves the
    theme's button painted on top of it. */
 .ds-combo {
-    min-height: 30px;
+    min-height: 32px;
 }
 
 .ds-combo > button {
-    min-height: 30px;
-    padding: 0 8px;
+    min-height: 32px;
+    padding: 0 10px;
     background-image: none;
-    background-color: @ds_view_bg;
+    background-color: @ds_fill;
     color: @ds_text;
-    border: 1px solid @ds_border;
+    border: none;
     border-radius: 8px;
     box-shadow: none;
     text-shadow: none;
 }
 
-.ds-combo > button:hover,
+.ds-combo > button:hover {
+    background-color: @ds_hover_bg;
+}
+
 .ds-combo > button:checked,
 .ds-combo > button:active {
     background-image: none;
-    background-color: @ds_hover_bg;
-    border-color: @ds_accent;
+    background-color: @ds_active_bg;
 }
 
 .ds-combo arrow {
-    color: @ds_secondary_fg;
+    color: @ds_muted_fg;
 }
 
 /* An entry meant to read as text on the page, not as a form field. The
@@ -477,54 +609,179 @@
 }
 
 
-/* ============================================================
-   5. Popups
+/* A thin progress bar: it reports, it is not the main control of anything.
+   The trough is a control's wash, not the theme's lighter grey. */
+.ds-progress trough,
+.ds-progress progress {
+    min-height: 4px;
+    border-radius: 2px;
+}
 
-   Element selectors, so they apply without any class: every popup in
-   GTK4 is a `popover` — a menu button's menu (popover.menu, items are
-   modelbuttons) and a dropdown's list (a listview of rows) alike. A
-   popover draws itself on its `contents` node and points at its
-   owner with an `arrow` node; both carry the same surface, so the
-   arrow reads as part of the frame.
-   ============================================================ */
+.ds-progress trough {
+    background-color: @ds_fill;
+}
 
-popover > contents,
-popover > arrow {
-    background-color: @ds_card_bg;
-    border: 1px solid @ds_border;
+/* A toggle drawn bare (a star, a pin) whose "on" is the accent, at rest
+   and under the pointer alike. */
+.ds-toggle-accent:checked,
+.ds-toggle-accent:hover {
+    background-color: transparent;
+    color: @ds_accent;
+}
+
+/* A bare menu button (three dots on a row) is still as big a target as any
+   icon button: the control height, square. The size goes on the inner
+   button node. */
+menubutton.ds-button-bare > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    background-color: transparent;
     box-shadow: none;
 }
 
-popover > contents {
-    border-radius: 8px;
-    padding: 2px 0;
+menubutton.ds-button-bare > button:hover {
+    background-color: @ds_hover_bg;
 }
 
-popover.menu modelbutton,
-popover listview > row {
-    background-color: transparent;
-    color: @ds_fg;
-    padding: 4px 12px;
+/* A flat icon button whose icon is wider than the theme's 16px: the extra
+   taken off the padding, so it measures what its neighbours do. */
+.ds-button-tight {
+    padding-left: 8px;
+    padding-right: 8px;
+}
+
+/* A search field: a .ds-entry, as a pill. An overflowing radius rather than
+   half a measured height, so it stays a pill when a bigger font makes the
+   field taller; and 12px at the sides, since the curve eats the corner the
+   magnifier would sit in. */
+.ds-search {
+    border-radius: 9999px;
+    padding-left: 12px;
+    padding-right: 12px;
+}
+
+/* A flat button whose face is a round icon, its label beside it (shuffle,
+   create): only the circle has a ground, and the hover goes to the circle
+   too — on the button it would bring back the box this takes away. */
+.ds-icon-chip {
+    padding: 0;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    border-color: transparent;
+}
+
+.ds-icon-chip-face {
+    background-color: @ds_fill;
+    border-radius: 50%;
+}
+
+.ds-icon-chip:hover .ds-icon-chip-face {
+    background-color: @ds_hover_bg;
+}
+
+
+/* ============================================================
+   5. Collections and media
+
+   Lists of things and the pictures in them.
+   ============================================================ */
+
+/* A list that stands on the ground as one surface (a Gtk.ListBox): a card,
+   its rows taking a wash under the pointer. */
+.ds-list {
+    background-color: @ds_card_bg;
+    border-radius: 12px;
+}
+
+.ds-list > row {
     border-radius: 0;
-    font-size: 0.85em;
 }
 
-popover.menu modelbutton:hover,
-popover.menu modelbutton:selected,
-popover listview > row:hover,
-popover listview > row:selected {
-    background-color: @ds_accent;
-    color: @ds_on_accent;
+.ds-list > row:hover {
+    background-color: @ds_hover_bg;
 }
 
-popover listview,
-popover scrolledwindow,
-popover viewport {
-    background-color: transparent;
-    border: none;
+/* libadwaita's preference groups, flat: no card around each group and no
+   rule between rows — in a narrow window a card in a card is noise, and
+   the rows' own padding separates them. The group title is inset as much
+   as the rows' text. */
+.ds-flat-groups list.boxed-list {
+    background: none;
+    box-shadow: none;
+    border-radius: 0;
 }
 
-popover separator {
-    background-color: @ds_border;
-    margin: 2px 0;
+.ds-flat-groups list.boxed-list > row {
+    border-radius: 0;
+    border-bottom: none;
 }
+
+.ds-flat-groups preferencesgroup > box > box.header {
+    margin-left: 12px;
+    margin-right: 12px;
+}
+
+/* A picture at the head of a row (a cover). Round is for a person, so the
+   two read apart without reading anything. With no picture, the slot is a
+   control's wash: it reads in light, dark and high contrast alike. */
+.ds-thumb       { border-radius: 6px; }
+.ds-thumb-round { border-radius: 50%; }
+.ds-thumb-empty { background-color: @ds_fill; }
+
+/* Lines in a sequence where one is current (lyrics): the others dimmed,
+   not hidden — they are context. */
+.ds-line {
+    padding: 8px 16px;
+    font-size: 1.15em;
+    opacity: 0.4;
+}
+
+/* The same, as a compact list to work on (marking times): the others not
+   dimmed, only the current one weighted. */
+.ds-line-compact {
+    padding: 2px 8px;
+}
+
+.ds-line.ds-current {
+    opacity: 1;
+    font-weight: 700;
+}
+
+.ds-line-compact.ds-current {
+    font-weight: 700;
+}
+
+/* Figures that must not shift from row to row (times). */
+.ds-mono {
+    font-family: monospace;
+    padding: 4px 12px;
+}
+
+/* Drag and drop in a list: the row being dragged stays in place, faded,
+   and where it will land is an accent line in the gap above or below. */
+.ds-dragging {
+    opacity: 0.4;
+}
+
+.ds-drop-before {
+    box-shadow: 0 -2px 0 0 @ds_accent_bg;
+}
+
+.ds-drop-after {
+    box-shadow: 0 2px 0 0 @ds_accent_bg;
+}
+
+
+/* ============================================================
+   6. Popups
+
+   Nothing here, on purpose. Every popup in GTK4 is a `popover` — a menu
+   button's menu and a dropdown's list alike — and libadwaita already
+   draws them the way this system wants: a raised, rounded surface with
+   a soft shadow, rows that take a wash under the pointer, the current
+   one marked with a check. Overriding it would make this app's menus
+   differ from Lyra's and from every other GTK4 app on the desktop. The
+   tray menu is the Shell's, drawn by it.
+   ============================================================ */

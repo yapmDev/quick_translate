@@ -54,7 +54,7 @@ class LanguageChooser(Gtk.Box):
         self.search.connect("activate", self._on_search_activate)
 
         self.listbox = Gtk.ListBox()
-        self.listbox.set_name("lang-list")
+        add_classes(self.listbox, "ds-list")
         add_classes(self.listbox, "ds-view")
         # Rows are activated, never selected: picking one closes the chooser,
         # so a selection would only ever be a highlight left behind.
@@ -91,7 +91,7 @@ class LanguageChooser(Gtk.Box):
 
         star = Gtk.ToggleButton()
         star.set_name("btn-star")
-        add_classes(star, "ds-button-bare", "ds-text-muted")
+        add_classes(star, "ds-button-bare", "ds-text-muted", "ds-toggle-accent")
         star.set_icon_name(STAR_ON if starred else STAR_OFF)
         star.set_active(starred)
         star.set_tooltip_text("Keep in the selector")

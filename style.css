@@ -4,10 +4,9 @@
    base.css holds every colour, the type scale and every component;
    widgets pick those up through their `ds-` classes, set in Python.
    What is left here is only what belongs to this app's layout:
-   padding, margins and borders, plus the few colour roles (the
-   translation's softer text, the chooser's stars) that have no
-   meaning outside it. A rule that describes a kind of component
-   rather than one spot in this layout belongs in base.css instead.
+   padding, margins and sizes. No colour, border, radius or state is
+   set here: the look is the one design every app shares, and a rule
+   that describes how something looks belongs in base.css instead.
 
    Sizes still come from base.css's closed set (spacing 2 4 8 12 16 20).
    ============================================================ */
@@ -27,13 +26,6 @@
 #source-placeholder,
 #target-text {
     padding: 12px 16px;
-}
-
-/* The translation is read, not typed: a shade softer than the text the
-   user wrote, so the two boxes don't compete for the eye. */
-#target-text,
-#target-text text {
-    color: mix(@ds_text, @ds_view_bg, 0.12);
 }
 
 
@@ -85,28 +77,9 @@
     padding: 12px 12px 4px 12px;
 }
 
-#lang-list {
-    border: 1px solid @ds_border;
-    border-radius: 8px;
-}
-
-#lang-row {
-    padding: 4px 4px 4px 12px;
-}
-
-#lang-row:hover {
-    background-color: @ds_hover_bg;
-}
-
-/* Starred rows keep the accent, at rest and under the pointer alike. */
+/* The star: a chip's size. */
 #btn-star {
     min-width: 22px;
     min-height: 22px;
     padding: 0 4px;
-}
-
-#btn-star:checked,
-#btn-star:hover {
-    background-color: transparent;
-    color: @ds_accent;
 }
