@@ -129,8 +129,13 @@ class _FitScroll(Gtk.ScrolledWindow):
     viewport answers with its child's at no particular width — for wrapping
     labels (see _wrap_label) that is their height at their narrowest, one
     character a line, and the difference is blank space under the content.
-    A text view sizes itself to its own last layout instead, which is why the
-    source box, a bare text view, doesn't need this."""
+
+    It also takes away a floor: a scrolled window never asks for less than
+    its vertical scrollbar's minimum (46px with GNOME's theme), hidden or
+    not — taller than one line of text (42px with its padding), so a
+    one-line box came with blank space under the line. Here the minimum is
+    the content's height when that is less. The scrollbar is only shown
+    when the content doesn't fit, which a box that short never is."""
 
     def __init__(self):
         super().__init__()
@@ -142,18 +147,25 @@ class _FitScroll(Gtk.ScrolledWindow):
 
     def do_measure(self, orientation, for_size):
         minimum, natural, _mb, _nb = Gtk.ScrolledWindow.do_measure(self, orientation, for_size)
-        if orientation != Gtk.Orientation.VERTICAL or for_size < 0:
+        if orientation != Gtk.Orientation.VERTICAL:
             return minimum, natural, -1, -1
         child = self.get_child()
         # The viewport has the flaw described above: its child is asked
         # instead (the viewport adds nothing to the size — ds-transparent).
         if isinstance(child, Gtk.Viewport):
             child = child.get_child()
-        if child is not None and child.get_visible():
-            # No horizontal scrolling, and GNOME's scrollbars overlay the
-            # content: the child gets the whole width.
-            natural = child.measure(Gtk.Orientation.VERTICAL, for_size)[1]
-        return minimum, max(minimum, natural), -1, -1
+        if child is None or not child.get_visible():
+            return minimum, natural, -1, -1
+        # No horizontal scrolling, and GNOME's scrollbars overlay the
+        # content: the child gets the whole width.
+        child_min, child_nat, _mb, _nb = child.measure(Gtk.Orientation.VERTICAL, for_size)
+        if for_size < 0:
+            # At no particular width only the floor is taken off, and only
+            # down to the content's own minimum: a minimum asked for here
+            # that a real width then undercuts is a GTK warning.
+            return min(minimum, child_min), natural, -1, -1
+        minimum = min(minimum, child_nat)
+        return minimum, max(minimum, child_nat), -1, -1
 
 
 class _WrapBox(Gtk.FlowBox):
@@ -370,13 +382,11 @@ class TranslateView(Gtk.Box):
         header.append(self.btn_speak)
         header.append(self.btn_copy)
 
-        source_scroll = Gtk.ScrolledWindow()
-        add_classes(source_scroll, "ds-transparent")
-        source_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         # The box asks for as much height as its text needs, which is what lets
         # the panel be only as tall as its content (up to the cap in geometry.py,
-        # past which the box scrolls instead).
-        source_scroll.set_propagate_natural_height(True)
+        # past which the box scrolls instead) — and no more: see _FitScroll.
+        source_scroll = _FitScroll()
+        add_classes(source_scroll, "ds-transparent")
         self.source_view = Gtk.TextView()
         self.source_view.set_name("source-text")
         add_classes(self.source_view, "ds-text-view")
