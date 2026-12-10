@@ -9,7 +9,7 @@ Exec=/home/yapmdev/Projects/quick_translate/quick_translate_trigger.sh
 Icon=accessories-dictionary
 Terminal=false
 StartupNotify=false
-# main.py sets this program name, which GDK puts in the window's WM_CLASS.
+# main.py sets this program name, which GDK uses as the window's Wayland app_id.
 StartupWMClass=dev.yapm.QuickTranslate
 Categories=Utility;
 Keywords=translate;translator;translation;language;google;

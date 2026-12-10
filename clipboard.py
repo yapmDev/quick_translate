@@ -1,64 +1,60 @@
 import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk
-import time
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, GObject
 
-# Anything older than this was not copied "just now", so the panel opens with
-# whatever it already had instead of pasting stale clipboard content.
-MAX_AGE_S = 30.0
+# The clipboard text the panel last saw: the one it was last opened on, or the
+# one it copied itself. A copy is "new" when the clipboard holds anything else.
+#
+# This used to be a clock (a copy made less than 30 s ago), stamped on every
+# owner change. That needs to hear about copies made while another app has the
+# focus, which a native Wayland client never does: the compositor only hands
+# the selection to the client with keyboard focus, as it gets the focus. So the
+# panel can only compare what it finds on opening with what it saw before.
+# The consequences: the first opening after the service starts takes whatever
+# is in the clipboard, however old, and copying the very same text again does
+# not count as new.
+_last_seen: str | None = None
 
-# When the clipboard last changed hands, as seen by this process. None means it
-# has not changed since the app started — the age of what is in there now is
-# unknowable, so it does not count as recent.
-_changed_at: float | None = None
+
+def _clipboard() -> Gdk.Clipboard:
+    return Gdk.Display.get_default().get_clipboard()
 
 
-def _now() -> float:
-    """A monotonic clock that keeps counting while the machine is suspended.
+def mark_seen(text: str):
+    """Remember `text` as already dealt with — the app's own copies, so that
+    reopening the panel doesn't paste its own translation back in."""
+    global _last_seen
+    _last_seen = text
 
-    CLOCK_MONOTONIC does not, so a copy made before a suspend comes back
-    reading a few seconds old on resume and passes for fresh no matter how long
-    the machine was away. BOOTTIME is the same clock with that time counted in.
+
+def set_text(text: str):
+    """Put `text` on the clipboard, as the app's own copy."""
+    _clipboard().set_content(Gdk.ContentProvider.new_for_value(
+        GObject.Value(GObject.TYPE_STRING, text)))
+    mark_seen(text)
+
+
+def request_fresh_text(callback):
+    """Hand `callback` the clipboard text if it is new since the panel last
+    saw it, or "" otherwise.
+
+    Ask only while a window of the app has the focus: before that, the
+    compositor hasn't told this process what is in the clipboard. Reading is
+    asynchronous — the owner is another process — so the answer comes later.
     """
-    return time.clock_gettime(time.CLOCK_BOOTTIME)
+    clipboard = _clipboard()
+    if clipboard.get_formats().contain_gtype(GObject.TYPE_STRING):
+        clipboard.read_text_async(None, _on_text, callback)
+    else:
+        GLib.idle_add(lambda: callback("") and False)
 
 
-def start_tracking():
-    """Begin stamping clipboard changes. Call once, at app start.
-
-    The X server does hand out the time the current owner acquired the
-    selection (the ICCCM TIMESTAMP target), but under XWayland that is useless:
-    mutter's bridge advertises TIMESTAMP in TARGETS and then refuses to convert
-    it, so every copy made from a Wayland app comes back undatable. Watching
-    owner-change and stamping it here works for both kinds of source, at the
-    cost of only knowing about copies made while the app was running — which is
-    fine for a service that is always up.
-    """
-    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).connect("owner-change", _on_owner_change)
-
-
-def _on_owner_change(_clipboard, event):
-    # NEW_OWNER means somebody copied. The other reasons fire when the owner
-    # merely goes away (its window is destroyed or closed), which leaves the
-    # same old content behind and must not pass for a fresh copy.
-    if event.reason == Gdk.OwnerChange.NEW_OWNER:
-        global _changed_at
-        _changed_at = _now()
-
-
-def request_fresh_text(callback, max_age: float = MAX_AGE_S):
-    """Hand `callback` the clipboard text if it was copied less than `max_age`
-    ago, or "" otherwise.
-
-    Reading it is asynchronous — the owner is another process and has to be
-    asked — so this returns immediately and answers later.
-    """
-    if _changed_at is None or _now() - _changed_at > max_age:
-        callback("")
-        return
-    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(_on_text, callback)
-
-
-def _on_text(_clipboard, text, callback):
-    callback(text if text and text.strip() else "")
+def _on_text(clipboard, result, callback):
+    try:
+        text = clipboard.read_text_finish(result) or ""
+    except GLib.Error:
+        text = ""
+    global _last_seen
+    fresh = text.strip() and text != _last_seen
+    _last_seen = text
+    callback(text if fresh else "")

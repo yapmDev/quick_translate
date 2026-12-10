@@ -1,10 +1,11 @@
 import gi
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, GLib, Pango
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gtk, Gdk, Gio, GLib, GObject, Pango
 import html
 import re
 import threading
+import clipboard as clipboard_mod
 import prefs
 import translate as translate_mod
 import tts
@@ -55,7 +56,7 @@ COPY_ICON = "edit-copy-symbolic"
 COPIED_ICON = "object-select-symbolic"
 COPY_TOOLTIP = "Copy translation (Ctrl+C)"
 
-# What an empty source box says. GTK3's text view has no placeholder of its
+# What an empty source box says. GTK's text view has no placeholder of its
 # own, so this is a label laid over it (see _build_ui).
 SOURCE_PLACEHOLDER = "Type or paste text to translate"
 
@@ -108,8 +109,8 @@ def _wrap_label(text: str = "", *classes: str, markup: bool = False) -> Gtk.Labe
     one line, and the panel is as wide as its content asks — left alone, one
     long definition would stretch it across the monitor."""
     label = Gtk.Label(xalign=0, yalign=0)
-    label.set_line_wrap(True)
-    label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    label.set_wrap(True)
+    label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
     label.set_max_width_chars(1)
     label.set_hexpand(True)
     if markup:
@@ -124,13 +125,12 @@ class _FitScroll(Gtk.ScrolledWindow):
     """A scrolled window that asks for as much height as its content needs
     *at the width it is given*, up to whatever the panel has left.
 
-    GTK3's propagate_natural_height asks the child for its height regardless
-    of width — and for wrapping labels (see _wrap_label) that is their height
-    at their narrowest, one character a line: a dictionary page that needs
-    82px at the panel's width asked for 272, one that needs 154 for 1140, and
-    the difference was blank space under the content. A text view sizes
-    itself to its own last layout instead, which is why the source box, a
-    bare text view, doesn't need this."""
+    propagate_natural_height alone asks a viewport for its height, and a
+    viewport answers with its child's at no particular width — for wrapping
+    labels (see _wrap_label) that is their height at their narrowest, one
+    character a line, and the difference is blank space under the content.
+    A text view sizes itself to its own last layout instead, which is why the
+    source box, a bare text view, doesn't need this."""
 
     def __init__(self):
         super().__init__()
@@ -138,25 +138,22 @@ class _FitScroll(Gtk.ScrolledWindow):
         self.set_propagate_natural_height(True)
 
     def do_get_request_mode(self):
-        # A scrolled window reports a constant size, and GTK then never asks it
-        # for a height at a given width at all — the override below would be
-        # dead code without this.
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def do_get_preferred_height_for_width(self, width):
-        minimum, natural = Gtk.ScrolledWindow.do_get_preferred_height_for_width(self, width)
+    def do_measure(self, orientation, for_size):
+        minimum, natural, _mb, _nb = Gtk.ScrolledWindow.do_measure(self, orientation, for_size)
+        if orientation != Gtk.Orientation.VERTICAL or for_size < 0:
+            return minimum, natural, -1, -1
         child = self.get_child()
-        # A child that can't scroll itself is wrapped in a viewport, and the
-        # viewport has the same flaw: it answers with its child's height at
-        # any width. Its child is asked instead (the viewport adds nothing to
-        # the size: no border, no padding — ds-transparent).
+        # The viewport has the flaw described above: its child is asked
+        # instead (the viewport adds nothing to the size — ds-transparent).
         if isinstance(child, Gtk.Viewport):
             child = child.get_child()
         if child is not None and child.get_visible():
             # No horizontal scrolling, and GNOME's scrollbars overlay the
             # content: the child gets the whole width.
-            natural = child.get_preferred_height_for_width(width)[1]
-        return minimum, max(minimum, natural)
+            natural = child.measure(Gtk.Orientation.VERTICAL, for_size)[1]
+        return minimum, max(minimum, natural), -1, -1
 
 
 class _WrapBox(Gtk.FlowBox):
@@ -166,9 +163,38 @@ class _WrapBox(Gtk.FlowBox):
     side — the same trap as a wrapping label's (see _wrap_label): the panel
     would widen to hold every chip on one row instead of wrapping them."""
 
-    def do_get_preferred_width(self):
-        minimum, _natural = Gtk.FlowBox.do_get_preferred_width(self)
-        return minimum, minimum
+    def do_measure(self, orientation, for_size):
+        minimum, natural, _mb, _nb = Gtk.FlowBox.do_measure(self, orientation, for_size)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            natural = minimum
+        return minimum, natural, -1, -1
+
+
+class _CappedBoxLayout(Gtk.BoxLayout):
+    """A box layout whose natural height stops at `max_height`.
+
+    A box that is handed less than its natural height shares the shortfall
+    out starting from the child furthest above its minimum — so a short text
+    box keeps its full height and the long one is the one that scrolls."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.max_height: int | None = None
+
+    def do_measure(self, widget, orientation, for_size):
+        minimum, natural, _mb, _nb = Gtk.BoxLayout.do_measure(self, widget, orientation, for_size)
+        if orientation == Gtk.Orientation.VERTICAL and self.max_height is not None:
+            natural = max(minimum, min(natural, self.max_height))
+        return minimum, natural, -1, -1
+
+
+class _Lang(GObject.Object):
+    """A row of a language selector: the code it stands for and the name it
+    shows. The name is a property so the auto row can be relabelled in place
+    (_set_detected) and the selector follows."""
+    __gtype_name__ = "QuickTranslateLang"
+    code = GObject.Property(type=str, default="")
+    name = GObject.Property(type=str, default="")
 
 
 class TranslateView(Gtk.Box):
@@ -176,7 +202,9 @@ class TranslateView(Gtk.Box):
 
     def __init__(self):
         # Two cards with a gap between them, set on the window's ground.
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=ROW_GAP)
+        super().__init__()
+        self._layout = _CappedBoxLayout(orientation=Gtk.Orientation.VERTICAL, spacing=ROW_GAP)
+        self.set_layout_manager(self._layout)
         self.set_name("translate-view")
         # The target the panel was last left on, and the short list of
         # languages its selector offers — both from the last run. There is no
@@ -238,23 +266,8 @@ class TranslateView(Gtk.Box):
         """Cap the height the view asks for: up to it the panel is exactly as
         tall as its content, past it the text boxes scroll."""
         self._max_height = height
+        self._layout.max_height = height
         self.queue_resize()
-
-    # A box that is handed less than its natural height shares the shortfall
-    # out starting from the child furthest above its minimum — so a short text
-    # box keeps its full height and the long one is the one that scrolls.
-    def do_get_preferred_height(self):
-        minimum, natural = Gtk.Box.do_get_preferred_height(self)
-        return minimum, self._capped(minimum, natural)
-
-    def do_get_preferred_height_for_width(self, width):
-        minimum, natural = Gtk.Box.do_get_preferred_height_for_width(self, width)
-        return minimum, self._capped(minimum, natural)
-
-    def _capped(self, minimum: int, natural: int) -> int:
-        if self._max_height is None:
-            return natural
-        return max(minimum, min(natural, self._max_height))
 
     def _build_ui(self):
         # Its tooltip says which state it is in (_reload_lang_model).
@@ -262,22 +275,21 @@ class TranslateView(Gtk.Box):
         self.combo_target, self._target_store = self._build_lang_combo(
             "Language of the translation")
         self._reload_lang_model()
-        self.combo_source.connect("changed", self._on_source_lang_changed)
-        self.combo_target.connect("changed", self._on_target_lang_changed)
+        self.combo_source.connect("notify::selected", self._on_source_lang_changed)
+        self.combo_target.connect("notify::selected", self._on_target_lang_changed)
 
         # The direction actually used, read left to right at the top of the
         # translation: the source ("Auto · Portuguese" until corrected), an
         # arrow, the target.
-        self._direction_arrow = Gtk.Image.new_from_icon_name(
-            DIRECTION_ICON, Gtk.IconSize.SMALL_TOOLBAR)
+        self._direction_arrow = Gtk.Image.new_from_icon_name(DIRECTION_ICON)
         # Icons are secondary in the design system; a symbolic icon takes its
         # colour from the CSS one.
         add_classes(self._direction_arrow, "ds-text-secondary")
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         header.set_name("target-header")
-        header.pack_start(self.combo_source, False, False, 0)
-        header.pack_start(self._direction_arrow, False, False, 0)
-        header.pack_start(self.combo_target, False, False, 0)
+        header.append(self.combo_source)
+        header.append(self._direction_arrow)
+        header.append(self.combo_target)
 
         # A translation on its way: a spinner after the selector, not a line of
         # text — the answer being replaced stays readable, whole, until the new
@@ -285,8 +297,8 @@ class TranslateView(Gtk.Box):
         self._busy_spinner = Gtk.Spinner()
         self._busy_spinner.set_tooltip_text("Translating…")
         self._busy_spinner.set_valign(Gtk.Align.CENTER)
-        self._busy_spinner.set_no_show_all(True)
-        header.pack_start(self._busy_spinner, False, False, 0)
+        self._busy_spinner.set_visible(False)
+        header.append(self._busy_spinner)
 
         # What went wrong, when something did: an error, or the countdown of a
         # rate-limit block. In the room between the selector and the actions —
@@ -301,13 +313,17 @@ class TranslateView(Gtk.Box):
         # and the panel is as wide as its content asks: a long error would
         # widen it. It gets whatever the header has left instead (expand).
         self.status_label.set_max_width_chars(1)
-        self.status_label.set_no_show_all(True)
-        header.pack_start(self.status_label, True, True, 0)
+        self.status_label.set_hexpand(True)
+        self.status_label.set_visible(False)
+        # The slot takes the header's spare width whether or not the label in
+        # it is up, which is what keeps the actions at the far right.
+        status_slot = Gtk.Box()
+        status_slot.set_hexpand(True)
+        status_slot.append(self.status_label)
+        header.append(status_slot)
 
-        self.btn_clear = Gtk.Button()
+        self.btn_clear = Gtk.Button.new_from_icon_name("edit-clear-all-symbolic")
         add_classes(self.btn_clear, "ds-button", "ds-button-icon")
-        self.btn_clear.add(Gtk.Image.new_from_icon_name(
-            "edit-clear-all-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
         self.btn_clear.set_tooltip_text("Clear (Ctrl+L)")
         self.btn_clear.connect("clicked", self._on_clear)
 
@@ -315,35 +331,25 @@ class TranslateView(Gtk.Box):
         # is never a second sound to choose between.
         self.btn_speak = Gtk.Button()
         add_classes(self.btn_speak, "ds-button", "ds-button-icon")
-        self._speak_icon = Gtk.Image.new_from_icon_name(
-            "audio-volume-high-symbolic", Gtk.IconSize.SMALL_TOOLBAR)
+        self._speak_icon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
         # While the audio downloads the button spins in place of its icon: the
         # wait is the button's, so that is where it shows (_sync_speak_button).
         self._speak_spinner = Gtk.Spinner()
         self._speak_face = Gtk.Stack()
         self._speak_face.add_named(self._speak_icon, "icon")
         self._speak_face.add_named(self._speak_spinner, "loading")
-        self._speak_face.show_all()
-        self.btn_speak.add(self._speak_face)
+        self.btn_speak.set_child(self._speak_face)
         self.btn_speak.connect("clicked", self._on_speak)
 
-        self.btn_copy = Gtk.Button()
+        self.btn_copy = Gtk.Button.new_from_icon_name(COPY_ICON)
         add_classes(self.btn_copy, "ds-button", "ds-button-icon")
-        self._copy_icon = Gtk.Image.new_from_icon_name(
-            COPY_ICON, Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_copy.add(self._copy_icon)
         self.btn_copy.set_tooltip_text(COPY_TOOLTIP)
         self.btn_copy.connect("clicked", self._on_copy)
 
-        # Every action here is conditional (see _update_actions), so none of
-        # them may be turned on by the panel's show_all: their visibility is
-        # decided by the state of the boxes, not by the window coming up.
-        # show_all stops at a no-show-all widget instead of descending into it,
-        # so the icon inside each button has to be shown by hand — otherwise the
-        # button comes up empty the moment _update_actions reveals it.
+        # Every action here is conditional: their visibility is decided by the
+        # state of the boxes (_update_actions).
         for button in (self.btn_clear, self.btn_speak, self.btn_copy):
-            button.set_no_show_all(True)
-            button.get_child().show()
+            button.set_visible(False)
         # Ctrl+<key> → the button it presses (handle_shortcut). Each one is
         # written into its button's tooltip too, which is where it is found.
         self._shortcuts = {
@@ -355,14 +361,14 @@ class TranslateView(Gtk.Box):
         # Clear floats over the source's bottom-right corner, only while the
         # pointer is on that box (_hover_card): it takes no height of its own.
         source_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        source_actions.pack_end(self.btn_clear, False, False, 0)
+        source_actions.append(self.btn_clear)
 
         # Listen and copy sit at the far end of the translation's header, the
         # row the language already takes: there they cover none of the text,
-        # and are on screen whenever they would do something. pack_end stacks
-        # right to left, so copy takes the very end.
-        header.pack_end(self.btn_copy, False, False, 0)
-        header.pack_end(self.btn_speak, False, False, 0)
+        # and are on screen whenever they would do something. Copy takes the
+        # very end.
+        header.append(self.btn_speak)
+        header.append(self.btn_copy)
 
         source_scroll = Gtk.ScrolledWindow()
         add_classes(source_scroll, "ds-transparent")
@@ -376,17 +382,16 @@ class TranslateView(Gtk.Box):
         add_classes(self.source_view, "ds-text-view")
         self.source_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.source_view.get_buffer().connect("changed", self._on_source_changed)
-        source_scroll.add(self.source_view)
-        self.source_view.connect("size-allocate", self._on_text_view_allocated)
+        source_scroll.set_child(self.source_view)
 
         # The folded source: the same text, cut at COLLAPSED_LINES with an
         # ellipsis. Not editable — a click, or Tab landing on it, unfolds the
-        # box with the focus in it (_on_set_focus). Focusable for that reason
+        # box with the focus in it (_on_focus_widget). Focusable for that reason
         # only: the text view is unreachable by keyboard while it is folded.
         self._source_preview = Gtk.Label(xalign=0, yalign=0)
         self._source_preview.set_name("source-preview")
-        self._source_preview.set_line_wrap(True)
-        self._source_preview.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self._source_preview.set_wrap(True)
+        self._source_preview.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self._source_preview.set_lines(COLLAPSED_LINES)
         self._source_preview.set_ellipsize(Pango.EllipsizeMode.END)
         # A wrapping label asks for its whole text on one line as its natural
@@ -394,38 +399,36 @@ class TranslateView(Gtk.Box):
         # would stretch the window across the monitor. One character asked for,
         # and it wraps to whatever width the card hands it.
         self._source_preview.set_max_width_chars(1)
-        self._preview_box = Gtk.EventBox()
-        self._preview_box.set_can_focus(True)
+        self._source_preview.set_hexpand(True)
+        self._preview_box = Gtk.Box()
+        self._preview_box.set_focusable(True)
         self._preview_box.set_tooltip_text("Click to edit")
-        self._preview_box.add(self._source_preview)
-        self._preview_box.connect("button-press-event", lambda *_: self._expand_source())
+        self._preview_box.append(self._source_preview)
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda *_: self._expand_source())
+        self._preview_box.add_controller(click)
 
         # Not homogeneous: the card is as tall as whichever of the two is up.
         self._source_stack = Gtk.Stack()
         self._source_stack.set_vhomogeneous(False)
         self._source_stack.set_hhomogeneous(False)
         # The placeholder: a muted label over the empty box, at the spot the
-        # first line of text will take. Pass-through, so a click on it lands
+        # first line of text will take. Not a target, so a click on it lands
         # in the text view underneath; shown only while the buffer is empty
-        # (_on_source_changed), hence no-show-all against the panel's show_all.
+        # (_on_source_changed).
         self._placeholder = Gtk.Label(label=SOURCE_PLACEHOLDER, xalign=0)
         self._placeholder.set_name("source-placeholder")
         add_classes(self._placeholder, "ds-text-muted")
         self._placeholder.set_ellipsize(Pango.EllipsizeMode.END)
         self._placeholder.set_halign(Gtk.Align.FILL)
         self._placeholder.set_valign(Gtk.Align.START)
+        self._placeholder.set_can_target(False)
         source_edit = Gtk.Overlay()
-        source_edit.add(source_scroll)
+        source_edit.set_child(source_scroll)
         source_edit.add_overlay(self._placeholder)
-        source_edit.set_overlay_pass_through(self._placeholder, True)
-        self._placeholder.set_no_show_all(True)
 
         self._source_stack.add_named(source_edit, "edit")
         self._source_stack.add_named(self._preview_box, "folded")
-        # Both children stay visible: a stack only switches between visible
-        # ones, and draws and sizes just the current one.
-        source_edit.show_all()
-        self._preview_box.show_all()
         self._source_stack.set_visible_child_name("edit")
 
         # Under the source, from the answer: how it reads in Latin script, and
@@ -442,28 +445,29 @@ class TranslateView(Gtk.Box):
         self._correction_button.set_tooltip_text("Translate this instead")
         correction_text = Gtk.Label(xalign=0)
         correction_text.set_ellipsize(Pango.EllipsizeMode.END)
-        self._correction_button.add(correction_text)
+        self._correction_button.set_child(correction_text)
         self._correction_button.connect("clicked", self._on_correction)
         self._correction_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self._correction_row.pack_start(correction_hint, False, False, 0)
-        self._correction_row.pack_start(self._correction_button, False, False, 0)
-        self._correction_row.show_all()
+        self._correction_row.append(correction_hint)
+        self._correction_row.append(self._correction_button)
         self._source_extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._source_extra.set_name("source-extra")
-        self._source_extra.pack_start(self._source_translit, False, False, 0)
-        self._source_extra.pack_start(self._correction_row, False, False, 0)
+        self._source_extra.append(self._source_translit)
+        self._source_extra.append(self._correction_row)
         # Each of them, and the row as a whole (it has padding even empty), is
         # up only while the answer has something for it (_show_extras).
         for widget in (self._source_translit, self._correction_row, self._source_extra):
-            widget.set_no_show_all(True)
+            widget.set_visible(False)
         source_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        source_body.pack_start(self._source_stack, True, True, 0)
-        source_body.pack_start(self._source_extra, False, False, 0)
+        self._source_stack.set_vexpand(True)
+        source_body.append(self._source_stack)
+        source_body.append(self._source_extra)
 
         # Its content is a box with a wrapping label (the romanization), not
         # a bare text view: see _FitScroll.
         target_scroll = _FitScroll()
         add_classes(target_scroll, "ds-transparent")
+        target_scroll.set_vexpand(True)
         self.target_view = Gtk.TextView()
         self.target_view.set_name("target-text")
         add_classes(self.target_view, "ds-text-view")
@@ -471,15 +475,15 @@ class TranslateView(Gtk.Box):
         self.target_view.set_editable(False)
         self.target_view.set_cursor_visible(False)
         # The romanization scrolls with the text it spells out: it is as long
-        # as the translation. Never pasted into, the translation box doesn't
-        # need _on_text_view_allocated — and it no longer owns the scroll.
+        # as the translation.
         self._target_translit = _wrap_label("", "ds-caption", "ds-text-muted")
         self._target_translit.set_name("target-translit")
-        self._target_translit.set_no_show_all(True)
+        self._target_translit.set_visible(False)
         target_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        target_content.pack_start(self.target_view, True, True, 0)
-        target_content.pack_start(self._target_translit, False, False, 0)
-        target_scroll.add(target_content)
+        self.target_view.set_vexpand(True)
+        target_content.append(self.target_view)
+        target_content.append(self._target_translit)
+        target_scroll.set_child(target_content)
 
         # Other ways to say the whole text, as chips: one click and it is the
         # translation — the one copied, the one read out (_use_alternative).
@@ -491,60 +495,39 @@ class TranslateView(Gtk.Box):
         self._alternatives.set_row_spacing(4)
         self._alternatives.set_column_spacing(4)
         self._alternatives.set_max_children_per_line(100)
-        self._alternatives.set_no_show_all(True)
+        self._alternatives.set_visible(False)
 
         # The header sits above the text, inside the card: the language belongs
         # to the translation, so that is where it is chosen.
         target_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        target_body.pack_start(header, False, False, 0)
-        target_body.pack_start(target_scroll, True, True, 0)
-        target_body.pack_start(self._alternatives, False, False, 0)
+        target_body.append(header)
+        target_body.append(target_scroll)
+        target_body.append(self._alternatives)
 
         # Source on top, translation underneath, each on its own card and each
         # as tall as its text: the panel grows with what it holds instead of
         # splitting a fixed height. Should the two together outgrow the cap,
         # the box shares the shortfall out and both scroll.
         source_card = self._hover_card(source_body, source_actions)
-        # The status label is in the header, above the text it is about.
-        # for good: an error must be seen without going looking.
-        self.target_card = self._hover_card(
-            target_body, None)
-        # Shown only when there is something to show (_update_actions), so the
-        # panel's show_all must not turn it on. Its own contents are shown now,
-        # before the flag goes up — show_all stops at a no-show-all widget.
-        self.target_card.show_all()
-        self.target_card.set_no_show_all(True)
+        # The status label is in the header, above the text it is about, for
+        # good: an error must be seen without going looking. The card is
+        # shown only when there is something to show (_update_actions).
+        self.target_card = self._hover_card(target_body, None)
+        self.target_card.set_visible(False)
 
         self.details_card = self._build_details_card()
 
-        self.pack_start(source_card, True, True, 0)
-        self.pack_start(self.target_card, True, True, 0)
-        self.pack_start(self.details_card, True, True, 0)
+        for card in (source_card, self.target_card, self.details_card):
+            card.set_vexpand(True)
+            self.append(card)
 
         self._placeholder.set_visible(not self.get_source_text())
         # Reads both boxes, so it waits until they exist.
         self._sync_speak_button()
         self._update_actions()
 
-    def _on_text_view_allocated(self, view, allocation):
-        # GTK3 text view bug: a paste scrolls to the cursor while the box is
-        # still its old height, and when the box then grows to fit (the panel is
-        # as tall as its content) the view takes the new size but leaves its
-        # scroll adjustment at the old page size — the text stays scrolled down,
-        # first lines cut off and blank space under the last one, with nothing
-        # left to scroll. Allocating the view again puts the two back in step.
-        # It can't be queued from inside an allocation, hence the idle.
-        page = view.get_vadjustment().get_page_size()
-        if page and page != allocation.height:
-            GLib.idle_add(self._reallocate, view)
-
-    @staticmethod
-    def _reallocate(view):
-        view.queue_allocate()
-        return False
-
-    def handle_shortcut(self, event) -> bool:
-        """Press the button an action shortcut stands for. True if `event` was
+    def handle_shortcut(self, keyval, state) -> bool:
+        """Press the button an action shortcut stands for. True if the key was
         one, whether or not it did anything.
 
         A shortcut is the same action as its button and goes through the button
@@ -556,30 +539,31 @@ class TranslateView(Gtk.Box):
         Ctrl+C is the exception: with text selected in the focused box it is
         that box's own copy, and only otherwise copies the translation.
         """
-        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        mods = state & Gtk.accelerator_get_default_mod_mask()
         if mods != SHORTCUT_MODS:
             return False
-        keyval = Gdk.keyval_to_lower(event.keyval)
+        keyval = Gdk.keyval_to_lower(keyval)
         button = self._shortcuts.get(keyval)
         if button is None:
             return False
         if keyval == Gdk.KEY_c:
-            focus = self.get_toplevel().get_focus()
+            root = self.get_root()
+            focus = root.get_focus() if root is not None else None
             if isinstance(focus, Gtk.TextView) and focus.get_buffer().get_has_selection():
                 return False
         if button.get_visible():
-            button.clicked()
+            button.emit("clicked")
         return True
 
     def _hover_card(self, content, actions) -> Gtk.Widget:
         """A card holding `content`, with `actions` (if any) floating over its
         bottom-right corner while the pointer is on it."""
         overlay = Gtk.Overlay()
-        overlay.add(content)
+        overlay.set_child(content)
 
-        card = add_classes(Gtk.EventBox(), "ds-view", "ds-float")
-        card.set_above_child(False)
-        card.add(overlay)
+        card = add_classes(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "ds-view", "ds-float")
+        overlay.set_vexpand(True)
+        card.append(overlay)
 
         if actions is None:
             return card
@@ -594,20 +578,16 @@ class TranslateView(Gtk.Box):
         revealer.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
         revealer.set_halign(Gtk.Align.END)
         revealer.set_valign(Gtk.Align.END)
-        revealer.add(actions)
+        revealer.set_child(actions)
         overlay.add_overlay(revealer)
 
-        card.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
-        card.connect("enter-notify-event", lambda *_: revealer.set_reveal_child(True))
-        card.connect("leave-notify-event", self._on_card_leave, revealer)
+        # GTK4 crossing events are about the card and everything in it: moving
+        # onto the text view or a button inside is not a leave.
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", lambda *_: revealer.set_reveal_child(True))
+        motion.connect("leave", lambda *_: revealer.set_reveal_child(False))
+        card.add_controller(motion)
         return card
-
-    def _on_card_leave(self, _card, event, revealer):
-        # Moving onto the text view or a button inside the card is a "leave"
-        # too (into a child window): only a real exit puts the actions away.
-        if event.detail != Gdk.NotifyType.INFERIOR:
-            revealer.set_reveal_child(False)
-        return False
 
     def _build_details_card(self) -> Gtk.Widget:
         """The dictionary: what the answer says about the word itself, a tab
@@ -621,50 +601,76 @@ class TranslateView(Gtk.Box):
 
         switcher = Gtk.StackSwitcher()
         switcher.set_stack(self._details_stack)
-        switcher.get_style_context().remove_class("linked")
+        switcher.remove_css_class("linked")
         add_classes(switcher, "ds-tabs", "ds-caption")
         switcher.set_halign(Gtk.Align.START)
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         header.set_name("details-header")
-        header.pack_start(switcher, False, False, 0)
+        header.append(switcher)
 
         # As tall as the page on show, up to what the panel has left: the
-        # longest of the three cards is the one that scrolls (see _capped), and
-        # with a single word that is this one.
+        # longest of the three cards is the one that scrolls (see
+        # _CappedBoxLayout), and with a single word that is this one.
         self._details_scroll = _FitScroll()
         add_classes(self._details_scroll, "ds-transparent")
-        self._details_scroll.add(self._details_stack)
+        self._details_scroll.set_child(self._details_stack)
+        self._details_scroll.set_vexpand(True)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        body.pack_start(header, False, False, 0)
-        body.pack_start(self._details_scroll, True, True, 0)
+        body.append(header)
+        body.append(self._details_scroll)
         card = self._hover_card(body, None)
-        card.show_all()
-        card.set_no_show_all(True)
+        card.set_visible(False)
         return card
 
     def _build_lang_combo(self, tooltip: str):
-        """An empty selector over (code, name) rows, filled by _fill_store: the
+        """An empty selector over _Lang rows, filled by _reload_lang_model: the
         rows change as the short list does, so the model is kept around."""
-        store = Gtk.ListStore(str, str)
+        store = Gio.ListStore(item_type=_Lang)
 
-        combo = Gtk.ComboBox.new_with_model(store)
+        combo = Gtk.DropDown(model=store)
         add_classes(combo, "ds-combo", "ds-caption")
         combo.set_tooltip_text(tooltip)
-        # Column 0 is the language code, so the selection is read and written as
-        # a code (set_active_id/get_active_id) instead of as a row index. The
-        # popup is a plain column: it only ever holds the short list, and the
-        # hundred-language grid it used to need moved to the chooser dialog.
-        combo.set_id_column(0)
 
-        renderer = Gtk.CellRendererText(
-            ellipsize=Pango.EllipsizeMode.END, max_width_chars=LANG_WIDTH_CHARS)
-        combo.pack_start(renderer, True)
-        combo.add_attribute(renderer, "text", 1)
+        # The row shows the language's name, and follows it when it is
+        # relabelled (the auto row, _set_detected).
+        def setup(_factory, item):
+            label = Gtk.Label(xalign=0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(LANG_WIDTH_CHARS)
+            item.set_child(label)
+
+        def bind(_factory, item):
+            item._binding = item.get_item().bind_property(
+                "name", item.get_child(), "label", GObject.BindingFlags.SYNC_CREATE)
+
+        def unbind(_factory, item):
+            binding = getattr(item, "_binding", None)
+            if binding is not None:
+                binding.unbind()
+                item._binding = None
+
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", setup)
+        factory.connect("bind", bind)
+        factory.connect("unbind", unbind)
+        combo.set_factory(factory)
         # Sized to its language, not stretched across the header.
         combo.set_halign(Gtk.Align.START)
         combo.set_valign(Gtk.Align.CENTER)
         return combo, store
+
+    @staticmethod
+    def _combo_code(combo) -> str | None:
+        item = combo.get_selected_item()
+        return item.code if item is not None else None
+
+    @staticmethod
+    def _combo_select(combo, store, code: str):
+        for i in range(store.get_n_items()):
+            if store.get_item(i).code == code:
+                combo.set_selected(i)
+                return
 
     def _visible_languages(self, current: str) -> list[tuple[str, str]]:
         """What the selector shows without being asked for the full list: the
@@ -685,14 +691,15 @@ class TranslateView(Gtk.Box):
         for store, combo, current, auto_row in (
                 (self._source_store, self.combo_source, self._source, True),
                 (self._target_store, self.combo_target, self._target, False)):
-            store.clear()
+            rows = []
             if auto_row:
                 # Always row 0: _set_detected relabels it in place.
-                store.append([translate_mod.AUTO, self._auto_label()])
-            for code, name in self._visible_languages(current):
-                store.append([code, name])
-            store.append([SHOW_ALL, SHOW_ALL_LABEL])
-            combo.set_active_id(current)
+                rows.append((translate_mod.AUTO, self._auto_label()))
+            rows += self._visible_languages(current)
+            rows.append((SHOW_ALL, SHOW_ALL_LABEL))
+            store.splice(0, store.get_n_items(),
+                         [_Lang(code=code, name=name) for code, name in rows])
+            self._combo_select(combo, store, current)
         self._syncing = False
         # What the selector is doing, not a claim that the detection is wrong:
         # most of the time it isn't.
@@ -728,7 +735,7 @@ class TranslateView(Gtk.Box):
         text = self.get_translation()
         if not text:
             return False
-        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+        clipboard_mod.set_text(text)
         return True
 
     def focus_source(self):
@@ -749,22 +756,24 @@ class TranslateView(Gtk.Box):
         # Focus first, fold second: a stack that switches away from the child
         # holding the focus hands it to the new one — here the folded text,
         # which would take that as Tab landing on it and unfold right away.
-        window = self.get_toplevel()
+        window = self.get_root()
         if isinstance(window, Gtk.Window):
             window.set_focus(None)
         self._collapse_source()
 
     # ---- folding the source -----------------------------------------
 
-    def do_hierarchy_changed(self, previous):
+    def do_root(self):
         # The focus is the window's, and only the window says where it moved:
         # a text view's own focus-out also fires when the whole panel loses
         # focus to another app, which must leave the box as it was.
-        window = self.get_toplevel()
-        if window is not previous and isinstance(window, Gtk.Window):
-            window.connect_after("set-focus", self._on_set_focus)
+        Gtk.Box.do_root(self)
+        window = self.get_root()
+        if isinstance(window, Gtk.Window):
+            window.connect("notify::focus-widget", self._on_focus_widget)
 
-    def _on_set_focus(self, _window, widget):
+    def _on_focus_widget(self, window, _pspec):
+        widget = window.get_focus()
         if widget is self._preview_box:
             # Tab landed on the folded text: that is asking to edit it. Not
             # from inside the focus change itself, which is still under way.
@@ -903,13 +912,12 @@ class TranslateView(Gtk.Box):
         self._status_error = error and bool(text)
         # Muted and destructive are both colours of the same label: only one of
         # them may be on it at a time.
-        style = self.status_label.get_style_context()
         if error:
-            style.remove_class("ds-text-muted")
-            style.add_class("ds-text-destructive")
+            self.status_label.remove_css_class("ds-text-muted")
+            self.status_label.add_css_class("ds-text-destructive")
         else:
-            style.remove_class("ds-text-destructive")
-            style.add_class("ds-text-muted")
+            self.status_label.remove_css_class("ds-text-destructive")
+            self.status_label.add_css_class("ds-text-muted")
         self._update_actions()
 
     def _set_busy(self, busy: bool):
@@ -922,13 +930,13 @@ class TranslateView(Gtk.Box):
             self._busy_timeout = GLib.timeout_add(BUSY_DELAY_MS, self._show_busy)
             return
         self._busy_spinner.stop()
-        self._busy_spinner.hide()
+        self._busy_spinner.set_visible(False)
         self._update_actions()
 
     def _show_busy(self):
         self._busy_timeout = None
         self._busy_spinner.start()
-        self._busy_spinner.show()
+        self._busy_spinner.set_visible(True)
         # The first translation has no card to show it in yet: it comes up
         # with the spinner (_update_actions).
         self._update_actions()
@@ -981,7 +989,7 @@ class TranslateView(Gtk.Box):
         row — or just "Auto", while there is nothing detected."""
         self._detected = code
         # Relabelling a row in place emits no "changed": nothing to guard.
-        self._source_store[0][1] = self._auto_label()
+        self._source_store.get_item(0).name = self._auto_label()
 
     def _select_source(self, source: str):
         """Correct the source language by hand (or go back to auto).
@@ -1040,7 +1048,7 @@ class TranslateView(Gtk.Box):
             translation or self._status_error or self._busy_spinner.get_visible())
         # The dictionary is about the answer on screen: none, no dictionary.
         self.details_card.set_visible(
-            translation and bool(self._details_stack.get_children()))
+            translation and self._details_stack.get_first_child() is not None)
         self.btn_copy.set_visible(translation)
         # Nothing to read out, or a target language Google has no voice for.
         self.btn_speak.set_visible(translation and tts.has_voice(self._target))
@@ -1052,7 +1060,7 @@ class TranslateView(Gtk.Box):
         was and hands over to the full chooser, whose answer is given to `apply`
         later, once it closes.
         """
-        code = combo.get_active_id()
+        code = self._combo_code(combo)
         if code != SHOW_ALL:
             return code
         self._reload_lang_model()
@@ -1083,6 +1091,9 @@ class TranslateView(Gtk.Box):
         parent = chooser.get_parent()
         if parent is not None:
             parent.remove(chooser)
+            # A GTK4 stack that loses its visible child is left showing none.
+            if isinstance(parent, Gtk.Stack):
+                parent.set_visible_child(self)
         self.take_focus()
         if list(chooser.favorites) != self._favorites:
             # Starring stands on its own: it has to be kept even when the
@@ -1093,7 +1104,7 @@ class TranslateView(Gtk.Box):
         if chooser.chosen is not None:
             apply(chooser.chosen)
 
-    def _on_target_lang_changed(self, combo):
+    def _on_target_lang_changed(self, combo, _pspec):
         if self._syncing:
             return
         code = self._picked(combo, self._apply_target)
@@ -1111,7 +1122,7 @@ class TranslateView(Gtk.Box):
         self._select_target(code, picked=True)
         self.translate_now()
 
-    def _on_source_lang_changed(self, combo):
+    def _on_source_lang_changed(self, combo, _pspec):
         if self._syncing:
             return
         code = self._picked(combo, self._apply_source)
@@ -1154,8 +1165,8 @@ class TranslateView(Gtk.Box):
         """Chips for every option the answer offered but the one on screen, and
         the romanization only while it is of the text it was sent with."""
         current = self.get_translation()
-        for child in self._alternatives.get_children():
-            self._alternatives.remove(child)
+        self._alternatives.remove_all()
+        any_chip = False
         for option in self._options:
             if option == current:
                 continue
@@ -1163,13 +1174,12 @@ class TranslateView(Gtk.Box):
             add_classes(chip, "ds-chip", "ds-chip-text")
             chip.set_tooltip_text("Use this translation")
             chip.connect("clicked", lambda _b, text=option: self._use_alternative(text))
-            chip.show()
-            self._alternatives.add(chip)
+            self._alternatives.append(chip)
             # The flow box's own child wrapper is a focus stop of its own; the
             # chip inside it is the one that does something.
-            chip.get_parent().set_can_focus(False)
-            chip.get_parent().show()
-        self._alternatives.set_visible(bool(self._alternatives.get_children()))
+            chip.get_parent().set_focusable(False)
+            any_chip = True
+        self._alternatives.set_visible(any_chip)
 
         translit = self._extras.get("target_translit", "")
         own = bool(translit) and bool(self._options) and current == self._options[0]
@@ -1195,7 +1205,7 @@ class TranslateView(Gtk.Box):
         """One page per kind the answer has something for, back on the tab
         last chosen if this answer has it too."""
         self._filling_details = True
-        for child in self._details_stack.get_children():
+        while (child := self._details_stack.get_first_child()) is not None:
             self._details_stack.remove(child)
         builders = {
             "dictionary": (result.get("dictionary"), self._dictionary_page),
@@ -1207,7 +1217,6 @@ class TranslateView(Gtk.Box):
             if data:
                 page = build(data)
                 page.set_name("details-page")
-                page.show_all()
                 self._details_stack.add_titled(page, name, title)
         if self._details_tab and self._details_stack.get_child_by_name(self._details_tab):
             self._details_stack.set_visible_child_name(self._details_tab)
@@ -1228,7 +1237,7 @@ class TranslateView(Gtk.Box):
         for pos, entries in groups:
             group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             if pos:
-                group.pack_start(self._part_of_speech(pos), False, False, 0)
+                group.append(self._part_of_speech(pos))
             # One grid for the whole part of speech, headings included as rows
             # across both columns: the words then line up from one band to the
             # next instead of each band sizing its own column.
@@ -1250,14 +1259,14 @@ class TranslateView(Gtk.Box):
                 row += 1
                 for word, reverse, _frequency in band:
                     word_label = Gtk.Label(label=word, xalign=0, yalign=0)
-                    word_label.set_line_wrap(True)
+                    word_label.set_wrap(True)
                     word_label.set_max_width_chars(LANG_WIDTH_CHARS)
                     grid.attach(word_label, 0, row, 1, 1)
                     grid.attach(_wrap_label(", ".join(reverse), "ds-caption", "ds-text-muted"),
                                 1, row, 1, 1)
                     row += 1
-            group.pack_start(grid, False, False, 0)
-            page.pack_start(group, False, False, 0)
+            group.append(grid)
+            page.append(group)
         return page
 
     def _definitions_page(self, groups) -> Gtk.Widget:
@@ -1267,25 +1276,25 @@ class TranslateView(Gtk.Box):
         for pos, senses, loose_synonyms in groups:
             group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             if pos:
-                group.pack_start(self._part_of_speech(pos), False, False, 0)
+                group.append(self._part_of_speech(pos))
             for number, (gloss, example, synonyms) in enumerate(senses, start=1):
                 sense = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 index = Gtk.Label(label=f"{number}.", xalign=1, yalign=0)
                 add_classes(index, "ds-text-muted")
-                sense.pack_start(index, False, False, 0)
+                sense.append(index)
                 text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                text.pack_start(_wrap_label(gloss), False, False, 0)
+                text.set_hexpand(True)
+                text.append(_wrap_label(gloss))
                 if example:
-                    text.pack_start(_wrap_label(
-                        f"“{example}”", "ds-caption", "ds-text-secondary", "ds-quote"),
-                        False, False, 0)
+                    text.append(_wrap_label(
+                        f"“{example}”", "ds-caption", "ds-text-secondary", "ds-quote"))
                 if synonyms:
-                    text.pack_start(self._synonyms_label(synonyms), False, False, 0)
-                sense.pack_start(text, True, True, 0)
-                group.pack_start(sense, False, False, 0)
+                    text.append(self._synonyms_label(synonyms))
+                sense.append(text)
+                group.append(sense)
             for synonyms in loose_synonyms:
-                group.pack_start(self._synonyms_label(synonyms), False, False, 0)
-            page.pack_start(group, False, False, 0)
+                group.append(self._synonyms_label(synonyms))
+            page.append(group)
         return page
 
     @staticmethod
@@ -1296,7 +1305,7 @@ class TranslateView(Gtk.Box):
         """Sentences using the word, the word in bold."""
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for example in examples:
-            page.pack_start(_wrap_label(_html_markup(example), markup=True), False, False, 0)
+            page.append(_wrap_label(_html_markup(example), markup=True))
         return page
 
     # ---- actions -----------------------------------------------------
@@ -1314,16 +1323,16 @@ class TranslateView(Gtk.Box):
         would sit over the very translation that was just copied."""
         if self._copied_timeout:
             GLib.source_remove(self._copied_timeout)
-        self._copy_icon.set_from_icon_name(COPIED_ICON, Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_copy.get_style_context().add_class("ds-button-done")
+        self.btn_copy.set_icon_name(COPIED_ICON)
+        self.btn_copy.add_css_class("ds-button-done")
         self.btn_copy.set_tooltip_text("Copied")
         self._copied_timeout = GLib.timeout_add(
             COPIED_FEEDBACK_MS, self._reset_copy_button)
 
     def _reset_copy_button(self):
         self._copied_timeout = None
-        self._copy_icon.set_from_icon_name(COPY_ICON, Gtk.IconSize.SMALL_TOOLBAR)
-        self.btn_copy.get_style_context().remove_class("ds-button-done")
+        self.btn_copy.set_icon_name(COPY_ICON)
+        self.btn_copy.remove_css_class("ds-button-done")
         self.btn_copy.set_tooltip_text(COPY_TOOLTIP)
         return False
 
@@ -1392,8 +1401,7 @@ class TranslateView(Gtk.Box):
     def _sync_speak_button(self):
         playing = tts.is_playing()
         self._speak_icon.set_from_icon_name(
-            "media-playback-stop-symbolic" if playing else "audio-volume-high-symbolic",
-            Gtk.IconSize.SMALL_TOOLBAR)
+            "media-playback-stop-symbolic" if playing else "audio-volume-high-symbolic")
         if self._speech_pending:
             self._speak_spinner.start()
             self._speak_face.set_visible_child_name("loading")
