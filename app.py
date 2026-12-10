@@ -4,7 +4,8 @@ import shutil
 import signal
 import socket
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, GLib
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk, GLib
 from pathlib import Path
 from panel import TranslatorPanel
 from tray import Tray
@@ -36,7 +37,10 @@ def _notify_ready():
 
 class TranslatorApp:
     def __init__(self):
-        Gtk.init()
+        # libadwaita's stylesheet, as Lyra has it: the default GTK4 look on
+        # GNOME — window frame, shadow, colours and dark mode — for every
+        # window of the app. Nothing else of libadwaita is used.
+        Adw.init()
         self._loop = GLib.MainLoop()
         self.panel = TranslatorPanel()
         self._build_tray()

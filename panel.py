@@ -13,15 +13,11 @@ from widgets import TranslateView
 class TranslatorPanel(Gtk.Window):
     def __init__(self):
         super().__init__()
-        self.set_name("panel-root")
-        # Rounded corners. The window itself paints nothing (transparent
-        # ground — a GTK4 window is always RGBA) and the page stack inside it
-        # is the rounded surface.
-        add_classes(self, "ds-window-clear")
         self.set_title("Quick Translate")
-        # No decoration and a fixed size: the panel can't be moved or resized
-        # by hand. Where it comes up is the compositor's call.
-        self.set_decorated(False)
+        # A normal window with the default decoration. Not resizable: its
+        # height follows its content (up to a cap), which only a window GTK
+        # sizes to its natural height does. Where it comes up is the
+        # compositor's call.
         self.set_resizable(False)
 
         self._hidden_at: float = 0.0
@@ -40,7 +36,6 @@ class TranslatorPanel(Gtk.Window):
         self._pages.set_vhomogeneous(False)
         self._pages.add_named(self.view, "translate")
         self.view.show_languages = self._show_languages
-        add_classes(self._pages, "ds-dialog")
         self.set_child(self._pages)
         self._apply_size()
 
