@@ -67,6 +67,7 @@ monitor GDK lists.
 [Unit]
 Description=quicktranslate
 After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 # main.py reports ready once it can take SIGUSR1; the trigger relies on it.
@@ -77,7 +78,7 @@ Restart=on-failure
 RestartSec=3
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 ```
 
 ```bash
