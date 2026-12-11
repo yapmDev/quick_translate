@@ -30,8 +30,8 @@ MAX_CHARS = 5000
 # ever starts firing again the fix is another client id, not a wait or a VPN.
 COOLDOWN_S = 120
 
-# Translating the same text twice is free. The swap button, reopening the panel
-# on a clipboard that has not changed, and backspacing back to a word already
+# Translating the same text twice is free. Switching back to a target already
+# used, pasting the same text again, and backspacing back to a word already
 # typed all ask for an answer that has arrived before. Bounded because nothing
 # ever clears it: the process is long-lived.
 CACHE_MAX = 128

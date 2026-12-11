@@ -4,7 +4,6 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gtk, Gdk, GLib
 from pathlib import Path
 import time
-import clipboard as clipboard_mod
 import geometry as geometry_mod
 from design import add_classes
 from widgets import TranslateView
@@ -22,10 +21,6 @@ class TranslatorPanel(Adw.Window):
 
         self._hidden_at: float = 0.0
         self._focus_lost_at: float = 0.0
-        # Whether the next time the window gets the focus is an opening (or a
-        # raise), which then reads the clipboard: only a focused window is
-        # told what is in it (clipboard.py). None when nothing is waiting.
-        self._prefill_pending: bool | None = None
 
         self._load_css()
         self.view = TranslateView()
@@ -103,11 +98,6 @@ class TranslatorPanel(Adw.Window):
     def _on_active_changed(self, _window, _pspec):
         if not self.is_active():
             self._focus_lost_at = time.monotonic()
-            return
-        if self._prefill_pending is not None:
-            clear_if_stale, self._prefill_pending = self._prefill_pending, None
-            clipboard_mod.request_fresh_text(
-                lambda text: self._on_fresh_clipboard(text, clear_if_stale))
 
     def _hide(self):
         # Every hide path goes through here, so it is the only place audio has
@@ -116,42 +106,11 @@ class TranslatorPanel(Adw.Window):
         # Opening the panel is about a translation: it comes back on that page.
         self.view.close_chooser()
         self._hidden_at = time.monotonic()
-        self._prefill_pending = None
         self.set_visible(False)
 
-    def _on_fresh_clipboard(self, text: str, clear_if_stale: bool):
-        # The answer comes from another process, so by now the panel may be
-        # gone again or the user may already be typing that very text.
-        if not self.get_visible():
-            return
-        if text and text == self.view.get_source_text():
-            self.view.collapse_source()
-            return
-        # Hiding the panel does not empty it, so an opening with nothing new to
-        # paste would otherwise come up showing the previous session — which
-        # reads as a stale copy being pasted. Opening it means "translate what I
-        # just copied", so no new copy means a clean panel. Only on an opening,
-        # though: raising a panel that is already up must not wipe what
-        # the user is in the middle of typing.
-        if not text and not clear_if_stale:
-            return
-        # Empty text runs the translation too — that is what clears the
-        # translation, the status and the detection in one go, with no request.
-        # A new text is detected afresh: a source picked by hand was about the
-        # one this replaces.
-        self.view.reset_source()
-        self.view.set_source_text(text)
-        self.view.translate_now()
-        # Brought in from the clipboard to be read, not typed: the source folds
-        # out of the answer's way. An empty box takes the focus, for typing.
-        if text:
-            self.view.collapse_source()
-        else:
-            self.view.focus_source()
-
-    def _show(self, token: str | None, clear_if_stale: bool | None):
-        """Map the panel and, once it has the focus, read the clipboard —
-        unless `clear_if_stale` is None: a raise, which leaves the boxes be.
+    def _show(self, token: str | None, fresh: bool):
+        """Map the panel with the focus in the source box. An opening
+        (`fresh`) starts empty, ready for a paste; a raise leaves the boxes be.
 
         A window that is already up can't take the focus back on Wayland
         without a token the compositor issued for a user action — but a window
@@ -162,7 +121,10 @@ class TranslatorPanel(Adw.Window):
         self._apply_size()
         if token:
             self.set_startup_id(token)
-        self._prefill_pending = clear_if_stale
+        if fresh:
+            # Hiding the panel does not empty it; opening it is about a new
+            # text, so it comes up clean rather than on the last session.
+            self.view.clear()
         self.present()
         GLib.idle_add(self._take_focus)
 
@@ -177,17 +139,14 @@ class TranslatorPanel(Adw.Window):
             # case the toggle must raise it, not hide it. The focus-out caused
             # by the tray click itself lands a few ms before this call, so a
             # very recent focus loss still counts as "was on top". Raising is
-            # not opening, so it never wipes what is in the boxes — but the
-            # hotkey is pressed right after copying, so a copy that is new
-            # since the panel last looked is still brought in, on the
-            # translation page.
+            # not opening, so it never wipes what is in the boxes.
             if not self.is_active() and time.monotonic() - self._focus_lost_at > 0.3:
                 self.view.close_chooser()
-                self._show(token, clear_if_stale=False)
+                self._show(token, fresh=False)
                 return
             self._hide()
         else:
             # A tray click that hides the panel must not immediately re-show it.
             if time.monotonic() - self._hidden_at < 0.3:
                 return
-            self._show(token, clear_if_stale=True)
+            self._show(token, fresh=True)

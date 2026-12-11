@@ -5,7 +5,6 @@ from gi.repository import Gtk, Gdk, Gio, GLib, GObject, Pango
 import html
 import re
 import threading
-import clipboard as clipboard_mod
 import prefs
 import translate as translate_mod
 import tts
@@ -745,11 +744,19 @@ class TranslateView(Gtk.Box):
         text = self.get_translation()
         if not text:
             return False
-        clipboard_mod.set_text(text)
+        self.get_clipboard().set(text)
         return True
 
     def focus_source(self):
         self._expand_source()
+
+    def clear(self):
+        """Empty the source box — and with it, at once rather than on the
+        debounce, the translation, the status and the detection — and put
+        the focus in it, ready for a new text."""
+        self.set_source_text("")
+        self.translate_now()
+        self.focus_source()
 
     def take_focus(self):
         """Put the focus where the panel left it: in the source box, unless the
@@ -759,17 +766,6 @@ class TranslateView(Gtk.Box):
             return
         if self._source_stack.get_visible_child_name() == "edit":
             self.source_view.grab_focus()
-
-    def collapse_source(self):
-        """Fold the source box and take the focus out of it — for a panel that
-        was opened to read the answer to a text it brought in itself."""
-        # Focus first, fold second: a stack that switches away from the child
-        # holding the focus hands it to the new one — here the folded text,
-        # which would take that as Tab landing on it and unfold right away.
-        window = self.get_root()
-        if isinstance(window, Gtk.Window):
-            window.set_focus(None)
-        self._collapse_source()
 
     # ---- folding the source -----------------------------------------
 
@@ -1321,8 +1317,7 @@ class TranslateView(Gtk.Box):
     # ---- actions -----------------------------------------------------
 
     def _on_clear(self, _btn):
-        self.set_source_text("")
-        self.focus_source()
+        self.clear()
 
     def _on_copy(self, _btn):
         if self.copy_translation():
